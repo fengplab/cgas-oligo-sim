@@ -101,6 +101,15 @@ workflow {
                      'TSV: structure_id, pdb. Output of prepare_structures.py, ' +
                      'which is run by hand - it is not in the workflow.')
 
+        // Checked here rather than in GENESIS_SETUP's script block, so a typo
+        // stops the run before any task is submitted instead of after the
+        // first one fails. build_dna.jl -t takes 0 or 1 and nothing else.
+        if (!(params.dna_template in [0, 1])) {
+            error "params.dna_template must be 0 (ideally regular B-DNA) or " +
+                  "1 (average B-DNA, the tool's default); got " +
+                  "${params.dna_template}."
+        }
+
         // ---- arm matrix ----
         // An absent motif table is the no-motif case and must still stage a
         // file, because the process declares a path input. ENUMERATE_ARMS tests

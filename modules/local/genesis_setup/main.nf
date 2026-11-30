@@ -10,8 +10,23 @@
 // The two force-field flags are the tool's own defaults; they are passed
 // explicitly so the run report records them rather than relying on a default.
 //
+// build_dna.jl flags RECONCILED against its -h from the same checkout:
+//   -s/--sequence ("File name for DNA sequence (.fasta)")
+//   -C/--cg       ("Generate CG topology and coordinates (3SPN.2C)")
+//   -o/--output   ("PDB file name (output)", default "_DNA_constructed_")
+//   -t/--template (Int64, default 1: 0 = ideally regular B-DNA, 1 = average)
+//
+// --5P ("CG: Starting from Phosphate at the 5-end") is deliberately NOT
+// passed. The bead-map convention this pipeline rests on is 3n-1 beads per
+// strand, because the 5' nucleotide has no DP bead; --5P would make it 3n and
+// shift every nt_index by one. merge_cg_system.py already refuses a .gro whose
+// first DNA residue carries a DP bead, so adding the flag fails loudly rather
+// than mis-indexing - but do not add it.
+//
+// -p/--param is not passed either: the help notes it "will OVERWRITE the
+// templated params", so it would silently replace the -t template.
+//
 // STILL UNVERIFIED, and listed in the handover:
-//   * build_dna.jl's flags (-s/-C/-o). Its -h has not been read.
 //   * that the tool names its outputs <output-name>_cg.itp and
 //     <output-name>_cg.gro. The whole script downstream assumes that suffix.
 //   * the hand-assembled [molecules]/[cg_ele_chain_pairs] .top below.
@@ -106,7 +121,8 @@ process GENESIS_SETUP {
     ${jl_env}
 
     ${jl} ${tool}/tools/modeling/DNA_general/build_dna.jl \\
-        -s ${seq_fasta} -C -o ${prefix}_dna 2>&1 | tee ${prefix}_setup.log
+        -s ${seq_fasta} -C -t ${params.dna_template} \\
+        -o ${prefix}_dna 2>&1 | tee ${prefix}_setup.log
 
     ${jl} ${tool}/src/aa_2_cg.jl ${cgas_pdb} ${cif_flag}\\
         --force-field-protein AICG2+ \\
@@ -177,6 +193,7 @@ ${pwmcos_block}
     cat <<-VERSIONS > versions.yml
 	"${task.process}":
 	    genesis_cg_tool: "\$(git -C ${tool} rev-parse HEAD 2>/dev/null || echo 'not a git checkout')"
+	    dna_template: "${params.dna_template}"
 	    julia: \$(${jl_version} --version | awk '{print \$3}')
 	VERSIONS
     """
