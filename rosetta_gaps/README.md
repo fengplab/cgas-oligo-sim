@@ -87,6 +87,10 @@ bash rosetta_gaps/bin/probe_container.sh \
     > logs/probe_$(date +%Y%m%d-%H%M%S).log 2>&1
 tail -40 logs/probe_*.log
 
+#    Read the three values it reports into step 2: the database path the
+#    BINARY resolves (not the one the fallback search prints), the binary
+#    names, and whether every NGK option was accepted.
+
 # 1. Enumerate the gaps of the UNCOMMENTED rows only (commented rows are
 #    skipped).                                      [cluster, login node]
 bash rosetta_gaps/bin/run_step.sh find_gaps \
