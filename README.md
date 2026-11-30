@@ -35,6 +35,25 @@ open scientific decisions, and neither command will be written from memory:
   chosen deliberately: a preference that survives a dinucleotide-preserving
   shuffle is evidence of base readout; one that does not is mechanics.
 
+The shuffle method **has** since been decided: mononucleotide, recorded with
+its rationale and its limitation in the header of
+`modules/local/build_null_panel/main.nf`. The process itself is still
+unwritten.
+
+`BUILD_NULL_PANEL` is reachable as an optional secondary workflow rather than
+sitting as a module nothing includes:
+
+```bash
+nextflow run main.nf -entry BUILD_NULL -profile slurm \
+    --null_panel_sheet <sheet.tsv> --outdir <dir>   # sequence_id, fasta
+```
+
+It refuses until the process is written, and `-stub-run` of that entry works,
+so the wiring is exercised meanwhile. The default run is unaffected and still
+requires `--null_occupancy`. Nothing feeds the result into `CALL_SITES` yet:
+how the null joins the occupancy comparison is a scientific decision, and
+wiring it now would settle that by accident.
+
 Until then, supply `--occupancy` and `--null_occupancy` directly.
 
 ---
@@ -191,11 +210,30 @@ queues forever or is killed, not an error that names the cause.
 - **Container runtime.** `singularity`, loaded with `module load singularity`.
   There is no `apptainer` alias here. If your site ships Apptainer under its
   own name, change the `beforeScript` and the `singularity` scope.
+## Environment
+
+Python and Bioconda software come from pixi. `pixi.lock` is committed and
+covers `linux-64` and `osx-arm64`, so the same lock serves the cluster and the
+laptop.
+
+```bash
+pixi install                 # build the environment from the lock
+pixi run test                # the suite below
+pixi run check-mdanalysis    # the one import the suite cannot reach
+```
+
+`nextflow`, `julia`, GENESIS and Rosetta are **not** in it: those come from
+`module load` or a container on the cluster.
+
+Changing `pixi.toml` means regenerating `pixi.lock` with `pixi lock` and
+committing both together. `tests/check_environment.py` fails the suite if the
+manifest and the code's imports drift apart, which is the failure that
+otherwise only shows up for the next person to build the environment.
 
 ## Tests
 
 ```bash
-bash tests/run_tests.sh
+pixi run test            # or: bash tests/run_tests.sh, inside the environment
 ```
 
 Generates synthetic fixtures, then runs the full downstream chain on them:
