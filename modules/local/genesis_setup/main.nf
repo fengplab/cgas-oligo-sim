@@ -16,6 +16,10 @@
 //   -o/--output   ("PDB file name (output)", default "_DNA_constructed_")
 //   -t/--template (Int64, default 1: 0 = ideally regular B-DNA, 1 = average)
 //
+// params.dna_template carries -t. DECIDED 2026-11-30: average B-DNA (1), which
+// is also the tool's default; nextflow.config records what remains
+// unestablished about what "average" covers.
+//
 // --5P ("CG: Starting from Phosphate at the 5-end") is deliberately NOT
 // passed. The bead-map convention this pipeline rests on is 3n-1 beads per
 // strand, because the 5' nucleotide has no DP bead; --5P would make it 3n and
