@@ -50,13 +50,13 @@ echo "--- pixi.toml matches the code's imports ---"
 python3 tests/check_environment.py
 
 echo
-echo "--- container build script: scripts/build_containers.sh ---"
+echo "--- container build script, and recipe sizes ---"
 # A pytest collection, unlike the rest of this suite. It runs the build script
 # against a fake `wave` on PATH, so it touches no registry and no real
 # docs/containers.tsv, and its last test asserts that every recipe pins the
 # pixi files as they are now.
 if command -v pytest >/dev/null 2>&1; then
-    pytest -q tests/test_build_containers.py
+    pytest -q tests/test_build_containers.py tests/test_recipe_size.py
 else
     echo "FAIL: pytest not found. Run inside the pixi environment:" \
          "pixi run test (or pixi install first)"
