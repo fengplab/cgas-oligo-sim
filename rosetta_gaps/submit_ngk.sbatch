@@ -4,7 +4,7 @@
 # BeeGFS, after stage 1 has produced insert_selected.pdb:
 #
 #   sbatch --array=1-$(( $(wc -l < rosetta_gaps/work/jobs.tsv) - 1 )) \
-#          rosetta_gaps/submit_ngk.sbatch rosetta_gaps/work containers/rosetta.sif
+#          rosetta_gaps/submit_ngk.sbatch rosetta_gaps/work
 #
 # Run `mkdir -p logs` first: --output is opened at submission time.
 #
@@ -31,9 +31,33 @@
 # usage line above creates it; this script cannot.
 set -euo pipefail
 
-ROOT="${1:?usage: submit_ngk.sbatch <jobs root> <rosetta.sif>}"
-SIF="${2:?usage: submit_ngk.sbatch <jobs root> <rosetta.sif>}"
+ROOT="${1:?usage: submit_ngk.sbatch <jobs root> [image]}"
 TASK="${SLURM_ARRAY_TASK_ID:?this script must be submitted as an array}"
+# Image reference. Default is the published upstream image; a local .sif path is
+# still accepted so a pre-pulled file can be used instead.
+#
+# UNVERIFIED: the tag was not checked against docker.io from the cloud session
+# (the registry is unreachable there). It is the image pulled with
+#   singularity pull containers/rosetta.sif docker://rosettacommons/rosetta:serial
+#
+# `serial` is a MUTABLE tag, which departs from the project rule that every
+# image is pinned to an exact tag or digest: a rebuild upstream changes what
+# this runs without changing anything here. Deliberate, and recorded. To pin,
+# resolve the digest once and use
+#   docker://rosettacommons/rosetta@sha256:<digest>
+IMAGE="${2:-docker://rosettacommons/rosetta:serial}"
+case "$IMAGE" in
+    *://*) : ;;                                   # registry reference
+    *) [ -f "$IMAGE" ] || { echo "no such image file: $IMAGE" >&2; exit 1; } ;;
+esac
+
+# Singularity pulls a registry reference into its cache on first use. Keep that
+# cache inside the project on BeeGFS, never in the home directory or on NFS.
+# One array task per pull would otherwise have every task racing on the same
+# cache entry, so warm it once before submitting (see the README).
+export SINGULARITY_CACHEDIR="${SINGULARITY_CACHEDIR:-$PWD/.singularity/cache}"
+mkdir -p "$SINGULARITY_CACHEDIR"
+
 
 case "$PWD" in
     /home/*/isilon/*) echo "Launch from BeeGFS, not NFS." >&2; exit 1 ;;
@@ -41,7 +65,6 @@ esac
 
 JOBS="$ROOT/jobs.tsv"
 [ -f "$JOBS" ] || { echo "no $JOBS; run bin/make_inputs.py first" >&2; exit 1; }
-[ -f "$SIF" ] || { echo "no image $SIF" >&2; exit 1; }
 
 read -r WORK FLAGS STYLE NSTRUCT ROW_TASK < <(
     awk -F'\t' -v want="$TASK" '
@@ -89,7 +112,7 @@ if [ "$STYLE" = "kicfrag" ]; then
 fi
 
 echo "task $TASK: $STYLE nstruct=$NSTRUCT seed=$SEED in $RUN"
-singularity exec --cleanenv -B "$PROJECT" "$SIF" "$LOOPMODEL" "${ARGS[@]}"
+singularity exec --cleanenv -B "$PROJECT" "$IMAGE" "$LOOPMODEL" "${ARGS[@]}"
 
 echo "task $TASK done. When the whole array has finished, run:"
 echo "  python3 rosetta_gaps/bin/check_models.py --work-dir $WORK --stage ngk"

@@ -219,7 +219,12 @@ below.
 
 | name | image | used by |
 | - | - | - |
-| _none yet_ | | |
+| `cgas-python` | _not built yet_ | the nine processes that run Python |
+| `genesis-cg` | _not built yet_ | `GENESIS_SETUP`, `GENESIS_CG_RUN` |
+
+One third-party image is used directly rather than built here:
+`docker://rosettacommons/rosetta:serial`, by the gap-closing step in
+`rosetta_gaps/`. Its tag is mutable; see `docs/containers.md`.
 
 Pulling a published image needs nothing but Singularity — no Seqera account and
 no token. See `docs/containers.md` for the recipes and what each image holds.
