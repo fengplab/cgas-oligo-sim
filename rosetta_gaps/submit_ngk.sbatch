@@ -6,13 +6,16 @@
 #   sbatch --array=1-$(( $(wc -l < rosetta_gaps/work/jobs.tsv) - 1 )) \
 #          rosetta_gaps/submit_ngk.sbatch rosetta_gaps/work containers/rosetta.sif
 #
+# Run `mkdir -p logs` first: --output is opened at submission time.
+#
 #SBATCH --job-name=rosetta-ngk
 #SBATCH --partition=defq
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=12G
-#SBATCH --output=logs/ngk_%A_%a.out
-#SBATCH --error=logs/ngk_%A_%a.err
+#SBATCH --mail-user=bradlem9@ccf.org
+#SBATCH --mail-type=END
+#SBATCH --output=logs/%x_%A_%a.log
 #
 # 12G because -loops:kic_rama2b is documented to raise memory use to about 6G,
 # and KIC-with-fragments also holds a fragment library. No time limit, by
@@ -20,6 +23,12 @@
 #
 # UNVERIFIED: nothing in this repository has run Rosetta. Read MaxRSS off the
 # first array with `sacct -j <jobid> --format=JobID,MaxRSS,State` and lower it.
+# One --output and no --error, so both streams land in the same file and the
+# order between a tool's progress output and its error survives.
+#
+# Slurm opens that file at SUBMISSION, not when the task starts, so logs/ must
+# exist beforehand or every task dies instantly with no log to say why. The
+# usage line above creates it; this script cannot.
 set -euo pipefail
 
 ROOT="${1:?usage: submit_ngk.sbatch <jobs root> <rosetta.sif>}"
@@ -44,7 +53,6 @@ read -r WORK FLAGS STYLE NSTRUCT ROW_TASK < <(
 
 PROJECT="$PWD"
 module load singularity
-mkdir -p logs
 
 # Every task runs in its own directory. Rosetta's output names restart at
 # _0001 in each task, so a shared directory would have tasks overwriting each
