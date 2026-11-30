@@ -155,6 +155,43 @@ nextflow run main.nf -profile slurm,stub_local -stub-run \
 head -20 work/<hash>/.command.run   # expect -p, --ntasks, --cpus-per-task, --mem; no -t
 ```
 
+### Running this on a different cluster
+
+Every Slurm setting here is tuned for one site. Check all of these before the
+first submission, because the usual symptom of a wrong one is a job that
+queues forever or is killed, not an error that names the cause.
+
+- **Wall time.** This pipeline sets **no** time limit anywhere, by project
+  rule: no `time` directive in any process, label or profile, and no `-t` in
+  any submission. That works only where the partition's `DefaultTime` is long
+  enough. Run `scontrol show partition <name>` and read `DefaultTime` and
+  `MaxTime`. If `DefaultTime` is short, your jobs will be killed partway
+  through with no error from the tool, and you must add a `time` directive to
+  the `slurm` profile — a deliberate departure from this project's rule, so
+  record it.
+- **Partition.** `queue = 'defq'` in the `slurm` profile, and
+  `--partition=defq` in the head-job script. Replace both with a partition
+  that exists on your cluster; `sinfo -s` lists them.
+- **CPU and memory requests.** Each process sets its own `cpus` and `memory`,
+  sized for the tool rather than copied across the pipeline. They are not
+  calibrated against your nodes. If a request exceeds what a node offers, the
+  job is never scheduled rather than rejected. Compare against
+  `sinfo -o '%P %c %m'`, then size from a real run with
+  `bin/summarize_resources.py` against the trace.
+- **Mail user.** The head-job script sends mail to a hard-coded address.
+  Change `--mail-user` to your own, or delete it along with `--mail-type`.
+- **Submission throughput.** The `slurm` profile sets `queueSize 500` and
+  `submitRateLimit '50/1min'`. Check your site's `MaxSubmitJobs` with
+  `sacctmgr show assoc where user=$USER format=user,maxsubmitjobs` and lower
+  them if it is smaller, or submissions will start failing mid-run.
+- **Storage.** The launch directory, `workDir` and the Singularity cache must
+  be on a filesystem **with** file locking. Here that means BeeGFS and never
+  NFS. Publish final outputs to shared storage with `mode: 'copy'`; symlinks
+  into a scratch filesystem are dead from anywhere else.
+- **Container runtime.** `singularity`, loaded with `module load singularity`.
+  There is no `apptainer` alias here. If your site ships Apptainer under its
+  own name, change the `beforeScript` and the `singularity` scope.
+
 ## Tests
 
 ```bash
