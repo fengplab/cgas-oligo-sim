@@ -191,11 +191,30 @@ queues forever or is killed, not an error that names the cause.
 - **Container runtime.** `singularity`, loaded with `module load singularity`.
   There is no `apptainer` alias here. If your site ships Apptainer under its
   own name, change the `beforeScript` and the `singularity` scope.
+## Environment
+
+Python and Bioconda software come from pixi. `pixi.lock` is committed and
+covers `linux-64` and `osx-arm64`, so the same lock serves the cluster and the
+laptop.
+
+```bash
+pixi install                 # build the environment from the lock
+pixi run test                # the suite below
+pixi run check-mdanalysis    # the one import the suite cannot reach
+```
+
+`nextflow`, `julia`, GENESIS and Rosetta are **not** in it: those come from
+`module load` or a container on the cluster.
+
+Changing `pixi.toml` means regenerating `pixi.lock` with `pixi lock` and
+committing both together. `tests/check_environment.py` fails the suite if the
+manifest and the code's imports drift apart, which is the failure that
+otherwise only shows up for the next person to build the environment.
 
 ## Tests
 
 ```bash
-bash tests/run_tests.sh
+pixi run test            # or: bash tests/run_tests.sh, inside the environment
 ```
 
 Generates synthetic fixtures, then runs the full downstream chain on them:

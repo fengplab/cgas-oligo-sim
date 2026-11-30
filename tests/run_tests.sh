@@ -46,7 +46,7 @@ done
 echo "  OK mixed and fits-neither files are both refused"
 
 echo
-echo "--- environment.yml matches the code's imports ---"
+echo "--- pixi.toml matches the code's imports ---"
 python3 tests/check_environment.py
 
 echo

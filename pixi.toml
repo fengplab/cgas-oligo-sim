@@ -1,0 +1,70 @@
+# Python and Bioconda software for this project, provisioned through pixi.
+#
+#   pixi install                  # create the environment from pixi.lock
+#   pixi run test                 # the test suite
+#   pixi run find-gaps -- --help  # a one-off gap-closing step
+#
+# pixi.lock is committed. It is what makes the environment reproducible, and it
+# covers both platforms below, so the same lock serves the cluster and the
+# laptop. Regenerate it with `pixi lock` after any change here, and commit it in
+# the same change.
+#
+# Replaces environment.yml. That file pinned floors and told you to freeze your
+# own per-platform lock afterwards, which meant the environment that produced a
+# result was never actually recorded in the repository.
+#
+# NOT here, on purpose:
+#   nextflow, julia, GENESIS, Rosetta - these come from `module load` or a
+#     container on the cluster, not from this environment.
+#   pytest - the suite is tests/run_tests.sh, a bash script. There is no
+#     pytest collection.
+
+[workspace]
+name = "cgas-oligo-sim"
+version = "0.1.0"
+channels = ["conda-forge"]
+# linux-64 for the cluster, osx-arm64 for the laptop. Every package below
+# resolves natively on both, so no x86 emulation is involved on Apple silicon.
+platforms = ["linux-64", "osx-arm64"]
+
+[dependencies]
+python = "3.13.*"
+
+# Core numerics. scipy supplies cKDTree for the occupancy contact search.
+numpy = ">=2.5"
+pandas = ">=2.2"
+scipy = ">=1.14"
+
+# matplotlib-base, not matplotlib: make_figures.py selects the Agg backend
+# before importing pyplot, so no Qt or GTK stack is needed and a headless
+# compute node is fine.
+matplotlib-base = ">=3.9"
+
+# Structures. gemmi parses and writes mmCIF in prepare_structures.py,
+# rosetta_gaps/bin/find_gaps.py and rosetta_gaps/bin/promote.py. biopython
+# reads FASTA and supplies the pairwise aligner that finds crystallisation
+# mutations against the reference sequence.
+gemmi = ">=0.7"
+biopython = ">=1.84"
+
+# Trajectory reading in extract_occupancy.py, for GENESIS atdyn DCD output.
+# NOTE: the test suite does not exercise this path - its fixtures are .npz -
+# so a broken MDAnalysis install passes the tests and fails on real data.
+# Check it explicitly: pixi run check-mdanalysis
+mdanalysis = ">=2.9"
+
+[tasks]
+test = "bash tests/run_tests.sh"
+test-gaps = "bash rosetta_gaps/tests/run_tests.sh"
+check-mdanalysis = "python -c 'from MDAnalysis.coordinates.DCD import DCDReader; print(\"ok\")'"
+
+# One-off gap-closing steps. Each runs on the cluster LOGIN NODE from the
+# project directory on BeeGFS, through run_step.sh, which writes
+# logs/<step>_<YYYYmmdd-HHMMSS>.log with stdout and stderr combined and records
+# the command, the inputs and the tool versions. Append the step's own
+# arguments after `--`; see rosetta_gaps/README.md for the full run order.
+find-gaps = "bash rosetta_gaps/bin/run_step.sh find_gaps python3 rosetta_gaps/bin/find_gaps.py"
+make-inputs = "bash rosetta_gaps/bin/run_step.sh make_inputs python3 rosetta_gaps/bin/make_inputs.py"
+check-insert = "bash rosetta_gaps/bin/run_step.sh check_insert python3 rosetta_gaps/bin/check_models.py --stage insert"
+check-ngk = "bash rosetta_gaps/bin/run_step.sh check_ngk python3 rosetta_gaps/bin/check_models.py --stage ngk"
+promote = "bash rosetta_gaps/bin/run_step.sh promote python3 rosetta_gaps/bin/promote.py"

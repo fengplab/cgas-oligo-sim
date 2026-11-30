@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Fail if environment.yml and the code's imports have drifted apart.
+"""Fail if pixi.toml and the code's imports have drifted apart.
 
-An environment file is only useful while it matches what the code imports. The
-two drift silently: a new import works for whoever added it, because their
+An environment manifest is only useful while it matches what the code imports.
+The two drift silently: a new import works for whoever added it, because their
 shell already has the package, and breaks for everyone who builds the
-environment from the file. This check closes that gap.
+environment from the manifest. This check closes that gap.
 
-environment.yml is parsed with a regex rather than PyYAML on purpose - adding
-a YAML parser to run this check would itself be a new dependency that the
-environment file would then have to carry.
+Two things changed when the project moved from conda to pixi:
+
+  * pixi.toml is parsed with tomllib, which is in the standard library from
+    3.11, so correct parsing costs no new dependency. The previous version
+    regex-scraped environment.yml precisely to avoid adding PyYAML.
+  * the standard-library list is sys.stdlib_module_names rather than a set
+    maintained by hand. The hand-maintained set was already missing gzip and
+    importlib, both of which the code imports, and a missing entry here makes
+    the check demand a conda package that does not exist.
 """
 from __future__ import annotations
 
@@ -16,15 +22,9 @@ import glob
 import pathlib
 import re
 import sys
+import tomllib
 
-# Modules in the standard library, which need no conda package.
-STDLIB = {
-    "__future__", "argparse", "collections", "csv", "dataclasses", "glob",
-    "hashlib", "html", "io", "itertools", "json", "math", "os", "pathlib",
-    "random", "re", "shutil", "subprocess", "sys", "textwrap", "typing",
-    "warnings",
-}
-# Import name -> conda package name, where they differ.
+# Import name -> conda package name, where the two differ.
 IMPORT_TO_CONDA = {
     "Bio": "biopython",
     "MDAnalysis": "mdanalysis",
@@ -36,24 +36,29 @@ IMPORT_TO_CONDA = {
 # Packages allowed to be present without being imported anywhere.
 ALLOWED_UNUSED = {"python"}
 
+# Every directory whose Python the environment has to support. rosetta_gaps is
+# included because its one-off steps run through `pixi run`, so its imports are
+# this environment's problem too.
+SOURCE_GLOBS = (
+    "bin/*.py",
+    "tests/*.py",
+    "rosetta_gaps/bin/*.py",
+    "rosetta_gaps/tests/*.py",
+)
 
-def conda_deps(path: str) -> set[str]:
-    text = pathlib.Path(path).read_text()
-    block = re.search(r"^dependencies:\s*$(.*?)(?=^\S|\Z)", text, re.M | re.S)
-    if not block:
-        sys.exit(f"FAIL: {path} has no dependencies: block")
-    out = set()
-    for line in block.group(1).splitlines():
-        line = line.strip()
-        if not line.startswith("- "):
-            continue
-        spec = line[2:].strip()
-        if spec.endswith(":"):          # a nested key such as 'pip:'
-            continue
-        name = re.split(r"[=<>!~ ]", spec, maxsplit=1)[0].strip()
-        if name:
-            out.add(name)
-    return out
+
+def manifest_deps(path: str) -> set[str]:
+    """Dependency names from [dependencies] and any [feature.*.dependencies]."""
+    with open(path, "rb") as fh:
+        doc = tomllib.load(fh)
+    names = set(doc.get("dependencies", {}))
+    for feature in doc.get("feature", {}).values():
+        names |= set(feature.get("dependencies", {}))
+    if not names:
+        sys.exit(f"FAIL: {path} declares no dependencies. Either the manifest "
+                 "is wrong or this check is reading the wrong file; both are "
+                 "worse than a drift.")
+    return names
 
 
 def imported(paths: list[str]) -> dict[str, set[str]]:
@@ -63,20 +68,30 @@ def imported(paths: list[str]) -> dict[str, set[str]]:
     # a local file.
     local = {pathlib.Path(p).stem for p in paths}
     out: dict[str, set[str]] = {}
+    # `from X import` requires the trailing keyword, and `import X` must end
+    # the clause. Matching "from" plus one word also matches English, and a
+    # docstring reading "from the deposition" was reported as a missing
+    # package named "the".
+    patterns = (
+        re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)", re.M),
+        re.compile(r"^\s*from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\b", re.M),
+    )
     for f in paths:
-        for m in re.findall(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)",
-                            pathlib.Path(f).read_text(), re.M):
-            if m in STDLIB or m in local:
-                continue
-            out.setdefault(IMPORT_TO_CONDA.get(m, m), set()).add(f)
+        text = pathlib.Path(f).read_text()
+        for pattern in patterns:
+            for match in pattern.findall(text):
+                top = match.split(".")[0]
+                if top in sys.stdlib_module_names or top in local:
+                    continue
+                out.setdefault(IMPORT_TO_CONDA.get(top, top), set()).add(f)
     return out
 
 
 def main() -> None:
-    files = sorted(glob.glob("bin/*.py") + glob.glob("tests/*.py"))
+    files = sorted(f for pattern in SOURCE_GLOBS for f in glob.glob(pattern))
     if not files:
         sys.exit("FAIL: no Python files found; run this from the repo root")
-    deps = conda_deps("environment.yml")
+    deps = manifest_deps("pixi.toml")
     used = imported(files)
 
     missing = sorted(set(used) - deps)
@@ -85,14 +100,14 @@ def main() -> None:
     if missing:
         for m in missing:
             where = ", ".join(sorted(used[m])[:3])
-            print(f"  imported but absent from environment.yml: {m}  ({where})")
+            print(f"  imported but absent from pixi.toml: {m}  ({where})")
     if unused:
-        print(f"  in environment.yml but imported nowhere: {', '.join(unused)}")
+        print(f"  in pixi.toml but imported nowhere: {', '.join(unused)}")
     if missing or unused:
-        sys.exit("FAIL: environment.yml and the code's imports have drifted. "
-                 "Anyone building the environment from this file would get a "
+        sys.exit("FAIL: pixi.toml and the code's imports have drifted. Anyone "
+                 "building the environment from the lock would get a "
                  "different result from whoever last ran the tests.")
-    print(f"  OK environment.yml matches {len(used)} third-party import(s) "
+    print(f"  OK pixi.toml matches {len(used)} third-party import(s) "
           f"across {len(files)} file(s)")
 
 
