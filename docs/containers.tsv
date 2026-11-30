@@ -1,1 +1,3 @@
 name	image	recipe_sha256	built_utc	wave_cli
+cgas-python	oras://docker.io/bradlem9/cgas-python:9e8fc73f90ca0d70	5086e9c2dfab444338d941334276123091f53bc2298afe39b2e022376887d385	2026-11-30T19:28:01Z	1.10.0_a7f487c
+genesis-cg	oras://docker.io/bradlem9/genesis-cg:27b4bd21cdc49d47	c8e88028fba4b55bd1c93e17cbed11c3fe2e23b20f53ac692f783fe2b0d4b652	2026-11-30T19:43:06Z	1.10.0_a7f487c

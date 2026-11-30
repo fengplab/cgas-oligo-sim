@@ -286,3 +286,10 @@ tests/neg*/
 
 # OS
 .DS_Store
+
+# PROJECT-SPECIFIC
+.julia/
+.juliaup/
+containers/
+pipeline_info/
+opt/
