@@ -50,22 +50,49 @@ the protein chain is written first.
 
 ## Run order
 
-Everything runs on the **cluster**, from the project directory on BeeGFS. Only
-`promote.py` writes somewhere the laptop can read.
+This is a **one-off step**, not a pipeline. Everything runs on the cluster from
+the project directory on BeeGFS.
+
+The Python stages run on the **login node**: each is single-threaded, holds
+well under 4 GB and downloads nothing. They go through `bin/run_step.sh`, which
+writes `logs/<step>_<YYYYmmdd-HHMMSS>.log` with stdout and stderr combined and
+records the command, the inputs and the versions of gemmi, pandas, numpy and
+biopython before running anything. One file per invocation, so a re-run after a
+fix does not overwrite the evidence of what the first run did. It refuses to
+start from NFS.
+
+The two **Rosetta stages are submitted with `sbatch`**, because `nstruct 500`
+of `loopmodel` is neither single-threaded-for-a-few-minutes nor polite on a
+login node.
+
+One stage sits on the line: `check_models.py --stage ngk` reads and superposes
+every model, so for several structures at `nstruct 500` it can run past a few
+minutes. Time it on one structure first; if it is slow, submit it with the
+standard header rather than leaving it on the login node.
+
+Once `pixi.toml` exists these become `pixi run <task>`, each task calling
+`bin/run_step.sh`. Until then, call the wrapper directly as shown.
 
 ```bash
 # 0. What is actually in the image. Do this first; the flag files are written
 #    against its answer, not against a guess.
+mkdir -p logs          # every step below writes here; sbatch needs it to exist
 module load singularity
-bash rosetta_gaps/bin/probe_container.sh containers/rosetta.sif | tee logs/probe.txt
+bash rosetta_gaps/bin/probe_container.sh containers/rosetta.sif \
+    > logs/probe_$(date +%Y%m%d-%H%M%S).log 2>&1
+tail -40 logs/probe_*.log
 
-# 1. Enumerate the gaps of the UNCOMMENTED rows only (commented rows are skipped).
-python3 rosetta_gaps/bin/find_gaps.py \
+# 1. Enumerate the gaps of the UNCOMMENTED rows only (commented rows are
+#    skipped).                                      [cluster, login node]
+bash rosetta_gaps/bin/run_step.sh find_gaps \
+  python3 rosetta_gaps/bin/find_gaps.py \
     --samplesheet config/structures.tsv \
     --out rosetta_gaps/work/gaps.tsv
 
 # 2. Generate the job tree. --rosetta-db and the binary names come from step 0.
-python3 rosetta_gaps/bin/make_inputs.py \
+#                                                   [cluster, login node]
+bash rosetta_gaps/bin/run_step.sh make_inputs \
+  python3 rosetta_gaps/bin/make_inputs.py \
     --gaps rosetta_gaps/work/gaps.tsv \
     --out-dir rosetta_gaps/work \
     --rosetta-db <database path from step 0> \
@@ -74,26 +101,32 @@ python3 rosetta_gaps/bin/make_inputs.py \
     --nstruct 500
 #    Read rosetta_gaps/work/plan.tsv before submitting anything.
 
-# 3. Stage 1, one task per structure.
+# 3. Stage 1, one task per structure.                [cluster, sbatch]
 N=$(awk -F'\t' 'NR==1{for(i=1;i<=NF;i++) if($i=="work_dir") c=i; next} {print $c}' \
       rosetta_gaps/work/jobs.tsv | sort -u | wc -l)
 sbatch --array=1-$N rosetta_gaps/submit_insert.sbatch \
        rosetta_gaps/work containers/rosetta.sif
 
 # 4. Stage 1 check (the submit script runs it; this is the re-read).
-python3 rosetta_gaps/bin/check_models.py \
+#                                                   [cluster, login node]
+bash rosetta_gaps/bin/run_step.sh check_insert \
+  python3 rosetta_gaps/bin/check_models.py \
     --work-dir rosetta_gaps/work/<structure_id> --stage insert
 
-# 5. Stage 2, one task per jobs.tsv row.
+# 5. Stage 2, one task per jobs.tsv row.             [cluster, sbatch]
 sbatch --array=1-$(( $(wc -l < rosetta_gaps/work/jobs.tsv) - 1 )) \
        rosetta_gaps/submit_ngk.sbatch rosetta_gaps/work containers/rosetta.sif
 
-# 6. Validate, rank, and read the spread.
-python3 rosetta_gaps/bin/check_models.py \
+# 6. Validate, rank, and read the spread.           [cluster, login node;
+#    see the note above if this runs long]
+bash rosetta_gaps/bin/run_step.sh check_ngk \
+  python3 rosetta_gaps/bin/check_models.py \
     --work-dir rosetta_gaps/work/<structure_id> --stage ngk
 
 # 7. Promote ONE model. Lands where structures.tsv can point at it.
-python3 rosetta_gaps/bin/promote.py \
+#                                                   [cluster, login node]
+bash rosetta_gaps/bin/run_step.sh promote \
+  python3 rosetta_gaps/bin/promote.py \
     --work-dir rosetta_gaps/work/<structure_id> \
     --model rosetta_gaps/work/<structure_id>/runs/<task>/<model>.pdb.gz \
     --out data/structures/<structure_id>.repaired.cif
@@ -156,6 +189,42 @@ The dimer is not modelled directly. Repair the monomer, then let
 why `promote.py` preserves the deposited `_pdbx_struct_assembly*` categories.
 A two-copy pose would double every gap, and Remodel's `-run:chain` takes one
 chain at a time.
+
+## Running this on a different cluster
+
+Every Slurm setting here is tuned for one site, and a wrong one usually shows
+up as a job that queues forever or is killed, not as an error naming the cause.
+
+- **Wall time.** Both submit scripts set **no** time limit, by project rule.
+  That holds only where the partition's `DefaultTime` is long enough, and an
+  NGK array at `nstruct 500` is not quick. Read `DefaultTime` and `MaxTime`
+  from `scontrol show partition <name>`. If the default is short, tasks are
+  killed partway through and Rosetta reports nothing; you then have to add
+  `--time` to both scripts, which departs from this project's rule, so record
+  that you did.
+- **Partition.** `--partition=defq` in both scripts. Replace it with one that
+  exists on your cluster (`sinfo -s`).
+- **CPU and memory.** One task, one CPU: Rosetta here is a single process per
+  array task, and `ldd` on the binary in step 0 tells you whether your image
+  is an MPI build. `--mem` is **8G** for insert and **12G** for NGK, the
+  latter because `-loops:kic_rama2b` is documented to raise memory use to
+  about 6G. Both are marked `# UNVERIFIED` in the scripts: read the real
+  figure off the first array with
+  `sacct -j <jobid> --format=JobID,MaxRSS,State` and lower them.
+- **Array size.** One task per `jobs.tsv` row, which at `nstruct 500` with a
+  `--chunk` of 25 is 20 tasks per structure per style. Check your site's
+  limits with
+  `sacctmgr show assoc where user=$USER format=user,maxsubmitjobs` and
+  `scontrol show config | grep MaxArraySize`, and raise `--chunk` to make
+  fewer, longer tasks if either is tight.
+- **Mail user.** Both scripts mail a hard-coded address. Change
+  `--mail-user`, or delete it with `--mail-type`.
+- **Storage.** Run from a filesystem with file locking; both scripts refuse to
+  start from NFS. Rosetta writes one directory per array task, so the job tree
+  grows with `nstruct` — keep it on scratch, not on a quota'd home.
+- **Container runtime.** `singularity`, after `module load singularity`. There
+  is no `apptainer` alias here; if your site ships Apptainer under its own
+  name, change the `module load` line and the `singularity exec` calls.
 
 ## Tests
 
