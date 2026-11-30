@@ -74,21 +74,33 @@ read -r WORK FLAGS STYLE NSTRUCT ROW_TASK < <(
     ' "$JOBS")
 [ -n "${WORK:-}" ] || { echo "array task $TASK has no row in $JOBS" >&2; exit 1; }
 
-PROJECT="$PWD"
+PROJECT="$(pwd -P)"
+# The PHYSICAL path, not $PWD: $PWD is the shell's logical path and can run
+# through a symlink or a second mount of the same filesystem. Binding a logical
+# path that does not exist by that name inside the container is how the working
+# directory silently ends up somewhere else.
+case "$WORK" in
+    /*) WORK_ABS="$WORK" ;;
+    *)  WORK_ABS="$PROJECT/$WORK" ;;
+esac
+[ -d "$WORK_ABS" ] || { echo "no work directory $WORK_ABS" >&2; exit 1; }
+
 module load singularity
 
 # Every task runs in its own directory. Rosetta's output names restart at
 # _0001 in each task, so a shared directory would have tasks overwriting each
 # other's models - and the score file would then describe the wrong structure.
-RUN="$WORK/runs/t${TASK}_${STYLE}"
+RUN="$WORK_ABS/runs/t${TASK}_${STYLE}"
 mkdir -p "$RUN"
 cd "$RUN"
 for item in insert_selected.pdb loops "$FLAGS"; do
-    ln -sfn "$PROJECT/$WORK/$item" "./$(basename "$item")"
+    [ -e "$WORK_ABS/$item" ] || {
+        echo "missing $WORK_ABS/$item" >&2
+        [ "$item" = insert_selected.pdb ] && echo "stage 1 produced no \
+insert_selected.pdb: run submit_insert.sbatch and read its insert_report.tsv" >&2
+        exit 1; }
+    ln -sfn "$WORK_ABS/$item" "./$(basename "$item")"
 done
-
-[ -e insert_selected.pdb ] || { echo "stage 1 produced no insert_selected.pdb \
-in $WORK: run submit_insert.sbatch and check its insert_report.tsv" >&2; exit 1; }
 
 LOOPMODEL="${LOOPMODEL_BIN:-loopmodel}"
 
@@ -111,8 +123,15 @@ if [ "$STYLE" = "kicfrag" ]; then
     ARGS+=( -loops:frag_files "$FRAG_FILES" -loops:frag_sizes "$FRAG_SIZES" )
 fi
 
+# --pwd sets the working directory INSIDE the container. Without it singularity
+# inherits the host CWD only when that path resolves identically inside, and
+# otherwise lands elsewhere - at which point the @flag file is not found and
+# every model Rosetta writes goes to the wrong place. Stage 1 failed exactly
+# that way: "Option file open failed for: 'flags.remodel'".
 echo "task $TASK: $STYLE nstruct=$NSTRUCT seed=$SEED in $RUN"
-singularity exec --cleanenv -B "$PROJECT" "$IMAGE" "$LOOPMODEL" "${ARGS[@]}"
+echo "exec: pwd=$RUN bind=$PROJECT image=$IMAGE"
+singularity exec --cleanenv -B "$PROJECT" --pwd "$RUN" "$IMAGE" \
+    "$LOOPMODEL" "${ARGS[@]}"
 
 echo "task $TASK done. When the whole array has finished, run:"
-echo "  python3 rosetta_gaps/bin/check_models.py --work-dir $WORK --stage ngk"
+echo "  python3 rosetta_gaps/bin/check_models.py --work-dir $WORK_ABS --stage ngk"
