@@ -26,6 +26,28 @@ there stops the run before any task starts, because a missing name would leave
 | recipe | contents | pins |
 | - | - | - |
 | `.singularity/recipes/cgas-python.def` | the `pixi.lock` Python environment: python 3.13.18, numpy, pandas, scipy, matplotlib-base, gemmi, biopython, MDAnalysis, pytest | `pixi.toml` and `pixi.lock` at a commit SHA, each checked by SHA-256 |
+| `.singularity/recipes/genesis-cg.def` | GENESIS `atdyn` and the 43 analysis tools, built without MPI at `-march=x86-64-v3`; `genesis_cg_tool`; Julia 1.10.14 with ArgParse 1.2.0 | GENESIS and `genesis_cg_tool` at commit SHAs, asserted after checkout; Julia verified against its own published checksum file; ArgParse pinned to an exact version |
+
+`genesis-cg` is deliberately **not** project-specific: it holds the engine and
+the model-building tool, no project data and no project scripts. `cgdyn` and
+`spdyn` are absent, because GENESIS's own `configure.ac` sets
+`enable_cgdyn=no` whenever `enable_mpi=no`. For `cgdyn`, build a second image
+with MPI.
+
+## Third-party images
+
+Not built here and not in `docs/containers.tsv`; referenced directly where they
+are used.
+
+| image | used by | note |
+| - | - | - |
+| `docker://rosettacommons/rosetta:serial` | `rosetta_gaps/submit_*.sbatch`, `rosetta_gaps/bin/probe_container.sh` | **mutable tag.** A rebuild upstream changes what runs without changing anything here — a deliberate, recorded departure from pinning. To pin, resolve the digest once and use `docker://rosettacommons/rosetta@sha256:<digest>`. |
+
+Singularity pulls a registry reference into its cache on first use, so warm it
+once with `singularity pull` before submitting an array; otherwise every task
+fetches the same image at the same time and races on one cache entry. The cache
+belongs inside the project on BeeGFS, which is what
+`SINGULARITY_CACHEDIR="$PWD/.singularity/cache"` sets.
 
 Recipes build unprivileged, so they are single-stage and copy no local files:
 `pixi.toml` and `pixi.lock` are downloaded from this repository at a pinned

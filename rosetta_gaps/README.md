@@ -74,11 +74,16 @@ Once `pixi.toml` exists these become `pixi run <task>`, each task calling
 `bin/run_step.sh`. Until then, call the wrapper directly as shown.
 
 ```bash
-# 0. What is actually in the image. Do this first; the flag files are written
-#    against its answer, not against a guess.
+# 0. Warm the image cache ONCE, then see what is actually in it. Both scripts
+#    default to docker://rosettacommons/rosetta:serial; without this pull, every
+#    array task would try to fetch it at the same time and race on one cache
+#    entry. The flag files are written against this output, not against a guess.
 mkdir -p logs          # every step below writes here; sbatch needs it to exist
 module load singularity
-bash rosetta_gaps/bin/probe_container.sh containers/rosetta.sif \
+export SINGULARITY_CACHEDIR="$PWD/.singularity/cache"
+singularity pull --force "$SINGULARITY_CACHEDIR/rosetta_serial.sif" \
+    docker://rosettacommons/rosetta:serial
+bash rosetta_gaps/bin/probe_container.sh \
     > logs/probe_$(date +%Y%m%d-%H%M%S).log 2>&1
 tail -40 logs/probe_*.log
 
@@ -104,8 +109,7 @@ bash rosetta_gaps/bin/run_step.sh make_inputs \
 # 3. Stage 1, one task per structure.                [cluster, sbatch]
 N=$(awk -F'\t' 'NR==1{for(i=1;i<=NF;i++) if($i=="work_dir") c=i; next} {print $c}' \
       rosetta_gaps/work/jobs.tsv | sort -u | wc -l)
-sbatch --array=1-$N rosetta_gaps/submit_insert.sbatch \
-       rosetta_gaps/work containers/rosetta.sif
+sbatch --array=1-$N rosetta_gaps/submit_insert.sbatch rosetta_gaps/work
 
 # 4. Stage 1 check (the submit script runs it; this is the re-read).
 #                                                   [cluster, login node]
@@ -115,7 +119,7 @@ bash rosetta_gaps/bin/run_step.sh check_insert \
 
 # 5. Stage 2, one task per jobs.tsv row.             [cluster, sbatch]
 sbatch --array=1-$(( $(wc -l < rosetta_gaps/work/jobs.tsv) - 1 )) \
-       rosetta_gaps/submit_ngk.sbatch rosetta_gaps/work containers/rosetta.sif
+       rosetta_gaps/submit_ngk.sbatch rosetta_gaps/work
 
 # 6. Validate, rank, and read the spread.           [cluster, login node;
 #    see the note above if this runs long]

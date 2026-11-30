@@ -5,7 +5,7 @@
 #
 # Run on the CLUSTER, from the project directory on BeeGFS:
 #     module load singularity
-#     bash rosetta_gaps/bin/probe_container.sh containers/rosetta.sif
+#     bash rosetta_gaps/bin/probe_container.sh
 #
 # Everything the generator needs is unverifiable from outside the image:
 # the binary suffix (linuxgccrelease / default.linuxgccrelease / static),
@@ -13,13 +13,21 @@
 # Paste the output back before trusting any generated flag file.
 set -euo pipefail
 
-SIF="${1:-containers/rosetta.sif}"
-[ -f "$SIF" ] || { echo "no such image: $SIF" >&2; exit 1; }
+# Default is the published upstream image, the same reference the submit
+# scripts use. A local .sif path is still accepted.
+# UNVERIFIED: the tag was not checked against docker.io from the cloud session.
+SIF="${1:-docker://rosettacommons/rosetta:serial}"
+case "$SIF" in
+    *://*) : ;;
+    *) [ -f "$SIF" ] || { echo "no such image: $SIF" >&2; exit 1; } ;;
+esac
+export SINGULARITY_CACHEDIR="${SINGULARITY_CACHEDIR:-$PWD/.singularity/cache}"
+mkdir -p "$SINGULARITY_CACHEDIR"
 
 run() { singularity exec "$SIF" "$@"; }
 
 echo "=== image"
-ls -l "$SIF"
+echo "$SIF"
 singularity inspect "$SIF" 2>&1 | sed 's/^/    /' || true
 
 echo
