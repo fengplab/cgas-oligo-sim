@@ -16,8 +16,8 @@
 # NOT here, on purpose:
 #   nextflow, julia, GENESIS, Rosetta - these come from `module load` or a
 #     container on the cluster, not from this environment.
-#   pytest - the suite is tests/run_tests.sh, a bash script. There is no
-#     pytest collection.
+#   nothing else: pytest IS needed now, for tests/test_build_containers.py,
+#     which is the one part of this repository with a pytest collection.
 
 [workspace]
 name = "cgas-oligo-sim"
@@ -53,8 +53,14 @@ biopython = ">=1.84"
 # Check it explicitly: pixi run check-mdanalysis
 mdanalysis = ">=2.9"
 
+# tests/test_build_containers.py is a pytest collection: it exercises
+# scripts/build_containers.sh against a fake `wave` on PATH. The rest of the
+# suite is bash, so pytest is needed for that file alone.
+pytest = ">=8.0"
+
 [tasks]
 test = "bash tests/run_tests.sh"
+test-build = "pytest -q tests/test_build_containers.py"
 test-gaps = "bash rosetta_gaps/tests/run_tests.sh"
 check-mdanalysis = "python -c 'from MDAnalysis.coordinates.DCD import DCDReader; print(\"ok\")'"
 

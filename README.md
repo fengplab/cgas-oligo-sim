@@ -210,6 +210,20 @@ queues forever or is killed, not an error that names the cause.
 - **Container runtime.** `singularity`, loaded with `module load singularity`.
   There is no `apptainer` alias here. If your site ships Apptainer under its
   own name, change the `beforeScript` and the `singularity` scope.
+## Containers
+
+Images are published as public ORAS artifacts and looked up by name from
+`docs/containers.tsv`; no process holds an address. **Nothing is published
+yet**, so the Python processes still run natively from the pixi environment
+below.
+
+| name | image | used by |
+| - | - | - |
+| _none yet_ | | |
+
+Pulling a published image needs nothing but Singularity — no Seqera account and
+no token. See `docs/containers.md` for the recipes and what each image holds.
+
 ## Environment
 
 Python and Bioconda software come from pixi. `pixi.lock` is committed and

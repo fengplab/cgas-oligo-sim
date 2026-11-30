@@ -55,6 +55,20 @@ workflow {
 
     main:
 
+    // Images from docs/containers.tsv that processes in this workflow use. A
+    // name missing from the TSV would leave `container` null and run the task
+    // outside Singularity without any error, so stop before any task starts.
+    //
+    // Empty while every process still uses params.container_python /
+    // params.container_genesis, which are null and run natively. A name goes in
+    // here in the same change that switches a process to a built image.
+    def required_containers = []
+    def missing_containers = required_containers.findAll { n -> !params.containers[n] }
+    if (missing_containers) {
+        error "No published image for ${missing_containers} in ${params.containers_tsv} " +
+              "(build and record it with scripts/build_containers.sh)"
+    }
+
     requireParam('outdir', params.outdir,
                  'Publish directory on NFS, so results open from the laptop.')
     requireParam('null_occupancy', params.null_occupancy,
@@ -412,6 +426,13 @@ workflow {
 workflow BUILD_NULL {
 
     main:
+
+    def required_containers = []
+    def missing_containers = required_containers.findAll { n -> !params.containers[n] }
+    if (missing_containers) {
+        error "No published image for ${missing_containers} in ${params.containers_tsv} " +
+              "(build and record it with scripts/build_containers.sh)"
+    }
 
     requireParam('outdir', params.outdir,
                  'Publish directory on NFS, so results open from the laptop.')
