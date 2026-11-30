@@ -232,7 +232,12 @@ __marimo__/
 # work/ directory nested under tests/examples/, which must stay tracked.
 /work/
 /.nextflow*
-/.singularity/
+# Images and blobs are gigabytes and are rebuilt, not versioned. The recipes
+# that build them are the opposite: they are the only record of how an image
+# was made, so they are tracked. Ignoring the directory wholesale would have
+# silently swallowed them.
+/.singularity/*
+!/.singularity/recipes/
 /.pipcache/
 /utils/
 
