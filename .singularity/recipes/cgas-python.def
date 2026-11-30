@@ -1,0 +1,106 @@
+# Singularity recipe: the Python environment of this repository's pixi.lock
+# (pixi environment "default"), for the nine Nextflow processes that run Python:
+# BUILD_INDEX, BUILD_NULL_PANEL, CALL_SITES, CLUSTER_POSES, CROSS_ARM_REPORT,
+# ENUMERATE_ARMS, EXTRACT_OCCUPANCY, EXTRACT_POSES and MAKE_FIGURES. The bin/
+# scripts are not copied in: Nextflow puts the repository's bin/ on PATH at run
+# time.
+#
+# Documentation and rebuild only. The image is built on a separate platform and
+# published to a container repository; the pipeline references the published
+# image through docs/containers.tsv, never a local .sif. Until it is published
+# those processes keep params.container_python, which is null and runs natively.
+#
+# No local files are needed: pixi.toml and pixi.lock are downloaded from the
+# public GitHub repository at a pinned commit and checked against SHA-256
+# checksums, so the image always matches that exact lock file. Build from any
+# directory:
+#   singularity build cgas-python_<version>.sif cgas-python.def
+#
+# When pixi.toml or pixi.lock change, update PTM_PIXI_COMMIT and both checksums
+# below (git log -1 --format=%H -- pixi.toml pixi.lock; sha256sum pixi.toml pixi.lock),
+# push that commit, then rebuild.
+#
+# The PTM_ prefix on those three variables is NOT a copy-paste slip. It is the
+# contract with scripts/build_containers.sh, which is a verbatim copy of the
+# reference implementation at fengplab/PTM and greps for those exact names.
+# Renaming them here would not cause an error - check_pins() skips a variable it
+# does not find - so `--check` would silently stop verifying the pins and report
+# UP TO DATE against a stale lock file. Rename them only in both places at once.
+#
+# Single stage on purpose: the build platform builds unprivileged (proot), where
+# copying files between stages (%files from <stage>) fails on chown. The
+# environment is installed directly in the pixi base image instead. The image
+# therefore also contains the pixi binary and curl; pixi's download cache is
+# removed at the end of %post to keep it small.
+
+Bootstrap: docker
+# UNVERIFIED: tag not checked against ghcr.io from this session (the registry
+# needs a token). Same pixi version, 0.85.0, that produced pixi.lock - which is
+# the point: a different pixi could resolve the lock differently.
+From: ghcr.io/prefix-dev/pixi:0.85.0
+
+%post -c /bin/bash
+    # bash, not the default /bin/sh (dash on Ubuntu), so pipefail is available.
+    set -euo pipefail
+
+    # Commit that last changed pixi.toml / pixi.lock, and their checksums.
+    PTM_PIXI_COMMIT=286873fe5b66c2b73d5ef5186f3fdd67e8185c83
+    PTM_PIXI_TOML_SHA256=7e9bd4c0d4f84b9e2813da6533ae0116efe6eb917715712c1731ac66907c6e36
+    PTM_PIXI_LOCK_SHA256=630fa54e88491a4996a3a7ec7ab2f9f52f65b86b37dcee62e60d6783235b6d2f
+    CGAS_RAW_BASE="https://raw.githubusercontent.com/fengplab/cgas-oligo-sim/${PTM_PIXI_COMMIT}"
+
+    # curl for the download (ca-certificates is already in the base image).
+    # Unprivileged builds print "chown to _apt ... failed" warnings here; they
+    # are harmless.
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends curl ca-certificates
+    rm -rf /var/lib/apt/lists/*
+
+    mkdir -p /opt/cgas
+    cd /opt/cgas
+    curl -fsSL -o pixi.toml "${CGAS_RAW_BASE}/pixi.toml"
+    curl -fsSL -o pixi.lock "${CGAS_RAW_BASE}/pixi.lock"
+    # Fail the build if either file differs from the pinned commit's content.
+    printf '%s  %s\n' "${PTM_PIXI_TOML_SHA256}" pixi.toml "${PTM_PIXI_LOCK_SHA256}" pixi.lock \
+        | sha256sum -c -
+
+    # --locked: abort if pixi.lock does not match pixi.toml, so the image is
+    # exactly the committed lock file.
+    pixi install --locked -e default
+
+    # Remove pixi's package download cache; the installed environment does not
+    # need it.
+    pixi clean cache --yes
+
+%environment
+    export PATH=/opt/cgas/.pixi/envs/default/bin:$PATH
+    export CONDA_PREFIX=/opt/cgas/.pixi/envs/default
+    # make_figures.py selects Agg before importing pyplot, but a process that
+    # imports pyplot some other way must not try to open a display either.
+    export MPLBACKEND=Agg
+
+%test
+    set -eu
+    python3 --version
+    python3 -c "import numpy, pandas, scipy, gemmi, Bio, matplotlib"
+    # The DCD reader is the import the bash test suite cannot reach, because its
+    # fixtures are .npz. A broken MDAnalysis would otherwise pass every test in
+    # the repository and fail on the first real atdyn trajectory.
+    python3 -c "from MDAnalysis.coordinates.DCD import DCDReader"
+    python3 -c "from scipy.spatial import cKDTree"
+
+%labels
+    org.opencontainers.image.title cgas-python
+    org.opencontainers.image.source https://github.com/fengplab/cgas-oligo-sim
+    org.opencontainers.image.revision 286873fe5b66c2b73d5ef5186f3fdd67e8185c83
+    python.version 3.13.18
+    pixi.version 0.85.0
+    pixi.environment default
+
+%help
+    The Python environment of the cgas-oligo-sim repository's pixi.lock
+    (environment "default", commit 286873fe5b66c2b73d5ef5186f3fdd67e8185c83),
+    installed under /opt/cgas/.pixi/envs/default: python 3.13.18 with numpy,
+    pandas, scipy, matplotlib-base, gemmi, biopython, MDAnalysis and pytest.
+    The lock file the image was built from is at /opt/cgas/pixi.lock.

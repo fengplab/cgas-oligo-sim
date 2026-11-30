@@ -1,0 +1,58 @@
+# Containers
+
+Every image this pipeline uses is a Singularity image published as a public
+ORAS artifact. Processes never hold an image address: `docs/containers.tsv` is
+the single source of truth, read once at launch into `params.containers`
+(`nextflow.config`), and a process names its image by key.
+
+## Published images
+
+`docs/containers.tsv` is empty apart from its header: nothing has been built
+yet. After a build it holds one row per image, and this table is updated from
+it.
+
+| name | image | built (UTC) |
+| - | - | - |
+| _none yet_ | | |
+
+While a name is absent, the processes that will use it keep their current
+`params.container_*` value — which is `null`, so they run natively. Nothing in
+`required_containers` in `main.nf` may name an unpublished image: the check
+there stops the run before any task starts, because a missing name would leave
+`container` null and run the task outside Singularity with no error.
+
+## Recipes
+
+| recipe | contents | pins |
+| - | - | - |
+| `.singularity/recipes/cgas-python.def` | the `pixi.lock` Python environment: python 3.13.18, numpy, pandas, scipy, matplotlib-base, gemmi, biopython, MDAnalysis, pytest | `pixi.toml` and `pixi.lock` at a commit SHA, each checked by SHA-256 |
+
+Recipes build unprivileged, so they are single-stage and copy no local files:
+`pixi.toml` and `pixi.lock` are downloaded from this repository at a pinned
+commit and verified against checksums written into the recipe, which means the
+image can only be built from that exact lock file.
+
+## For maintainers
+
+Builds happen on a separate platform with the `wave` CLI; the pipeline and its
+external users need no Seqera account and no token.
+
+```bash
+bash scripts/build_containers.sh --list     # recipes
+bash scripts/build_containers.sh --check    # what is out of date
+bash scripts/build_containers.sh cgas-python
+```
+
+`--check` reports `UP TO DATE`, `REBUILD`, `NOT BUILT` or `STALE PIN` and exits
+non-zero if anything is out of date. `STALE PIN` means a recipe pins a
+`pixi.toml`/`pixi.lock` that no longer match the repository; builds are refused
+until the commit and both checksums are updated. `tests/test_build_containers.py`
+fails on the same condition, so a stale pin cannot be committed quietly.
+
+Rebuild after any change to a recipe — including a comment-only edit, which
+changes its SHA-256 — or to a file a recipe pins. Then commit the updated
+`docs/containers.tsv`; processes pick the new address up on the next run with no
+module edits, and under `-resume` only the tasks using that image rerun.
+
+Stub runs use `--containers_tsv tests/data/containers.tsv`, a fixture of
+placeholder addresses, so they never depend on a published image.
