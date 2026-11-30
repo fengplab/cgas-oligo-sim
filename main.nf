@@ -16,7 +16,8 @@
  *                         and params.contacts are required instead, which is the
  *                         visualisation-only path.
  *
- * Still external by design: the null panel (params.null_occupancy) and the pose
+ * Still external by design: the null panel (params.null_occupancy, with
+ * BUILD_NULL_PANEL reachable as the optional -entry BUILD_NULL) and the pose
  * ensembles (params.poses). See README 'Not implemented'.
  */
 
@@ -30,6 +31,8 @@ include { CROSS_ARM_REPORT  } from './modules/local/cross_arm_report/main.nf'
 include { CLUSTER_POSES     } from './modules/local/cluster_poses/main.nf'
 include { MAKE_FIGURES      } from './modules/local/make_figures/main.nf'
 include { BUILD_INDEX       } from './modules/local/build_index/main.nf'
+// Used only by the secondary BUILD_NULL workflow at the end of this file.
+include { BUILD_NULL_PANEL  } from './modules/local/build_null_panel/main.nf'
 
 def requireParam(name, value, hint) {
     if (value == null) {
@@ -57,7 +60,9 @@ workflow {
     requireParam('null_occupancy', params.null_occupancy,
                  'Long-format TSV of the matched shuffle null. The occupancy ' +
                  'threshold is defined against it, so it is not optional. ' +
-                 'BUILD_NULL_PANEL is not wired in yet, so supply it directly.')
+                 'BUILD_NULL_PANEL is unimplemented, so supply it directly. ' +
+                 'It is reachable as -entry BUILD_NULL, which refuses until ' +
+                 'it is written.')
     if (!params.oligos) {
         requireParam('poses', params.poses,
                      'Samplesheet TSV: sequence_id, site_id, npz_path. ' +
@@ -385,4 +390,57 @@ workflow {
         .mix(MAKE_FIGURES.out.versions)
         .mix(BUILD_INDEX.out.versions)
         .collectFile(name: 'versions.yml', storeDir: "${params.outdir}/pipeline_info")
+}
+
+// ---------------------------------------------------------------------------
+// Secondary workflow. NOT part of the default run; entered explicitly:
+//
+//     nextflow run main.nf -entry BUILD_NULL -profile slurm \
+//         --null_panel_sheet <sheet.tsv> --outdir <dir>
+//
+// BUILD_NULL_PANEL is unimplemented: its script block raises. It lives here
+// rather than as a module nothing includes, because an orphan module drifts -
+// nothing lints it, nothing stubs it, and the shuffle decision recorded in its
+// header is invisible from the workflow it belongs to. The stub block works, so
+// -stub-run exercises the wiring even while the real script refuses.
+//
+// The default run still requires params.null_occupancy. Nothing here feeds
+// CALL_SITES: how the null panel joins the occupancy comparison is a
+// scientific-logic decision, not a plumbing one, and inventing the coupling
+// now would settle it by accident.
+// ---------------------------------------------------------------------------
+workflow BUILD_NULL {
+
+    main:
+
+    requireParam('outdir', params.outdir,
+                 'Publish directory on NFS, so results open from the laptop.')
+    requireParam('null_panel_sheet', params.null_panel_sheet,
+                 'TSV with columns sequence_id, fasta: one FASTA per oligo to ' +
+                 'shuffle. Same shape as params.prepared_structures, which is ' +
+                 'structure_id, pdb.')
+
+    ch_panel = channel.fromPath(params.null_panel_sheet, checkIfExists: true)
+        .splitCsv(header: true, sep: '\t')
+        .map { row ->
+            // Fail on the row, not later on a null path: a missing column here
+            // would otherwise reach the process as a null and be reported as a
+            // staging error with no mention of the samplesheet.
+            if (!row.sequence_id?.trim()) {
+                error "null_panel_sheet: a row has no sequence_id: ${row}"
+            }
+            if (!row.fasta?.trim()) {
+                error "null_panel_sheet: ${row.sequence_id} has no fasta path."
+            }
+            tuple(row.sequence_id.trim(), file(row.fasta.trim(), checkIfExists: true))
+        }
+
+    BUILD_NULL_PANEL(ch_panel)
+
+    BUILD_NULL_PANEL.out.versions
+        .collectFile(name: 'versions.yml',
+                     storeDir: "${params.outdir}/pipeline_info")
+
+    emit:
+    null_occupancy = BUILD_NULL_PANEL.out.null_occupancy
 }

@@ -35,6 +35,25 @@ open scientific decisions, and neither command will be written from memory:
   chosen deliberately: a preference that survives a dinucleotide-preserving
   shuffle is evidence of base readout; one that does not is mechanics.
 
+The shuffle method **has** since been decided: mononucleotide, recorded with
+its rationale and its limitation in the header of
+`modules/local/build_null_panel/main.nf`. The process itself is still
+unwritten.
+
+`BUILD_NULL_PANEL` is reachable as an optional secondary workflow rather than
+sitting as a module nothing includes:
+
+```bash
+nextflow run main.nf -entry BUILD_NULL -profile slurm \
+    --null_panel_sheet <sheet.tsv> --outdir <dir>   # sequence_id, fasta
+```
+
+It refuses until the process is written, and `-stub-run` of that entry works,
+so the wiring is exercised meanwhile. The default run is unaffected and still
+requires `--null_occupancy`. Nothing feeds the result into `CALL_SITES` yet:
+how the null joins the occupancy comparison is a scientific decision, and
+wiring it now would settle that by accident.
+
 Until then, supply `--occupancy` and `--null_occupancy` directly.
 
 ---
