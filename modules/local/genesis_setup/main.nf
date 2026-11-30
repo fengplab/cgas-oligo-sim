@@ -52,9 +52,25 @@ process GENESIS_SETUP {
     // problems; inside a container the shebang is used as before.
     def jl_project = params.julia_project ?: tool
     def jl = params.julia_exe ? "${params.julia_exe} --project=${jl_project}" : ''
-    def jl_env = params.julia_depot ?
-        "export JULIA_DEPOT_PATH='${params.julia_depot}'\n    export JULIA_PROJECT='${jl_project}'" :
-        "export JULIA_PROJECT='${jl_project}'"
+    // A task-local depot goes FIRST, always. Julia writes new precompilation
+    // caches to the first depot and reads from the rest, and inside the
+    // container the baked depot at /opt/julia-depot is READ-ONLY, so a cache
+    // miss there is fatal:
+    //   IOError: open("/opt/julia-depot/compiled/v1.10/ArgParse/...pidfile")
+    //   read-only file system (EROFS)
+    // Observed with the published image. Prepending $PWD/.julia-depot (the
+    // task's own work directory, writable and private to the task) lets the
+    // miss be served by a local recompile instead of killing the task, while
+    // the baked cache is still used whenever it is valid.
+    //
+    // Appending the inherited value rather than replacing it keeps both cases
+    // right: in the container it becomes
+    // "$PWD/.julia-depot:/opt/julia-depot"; with a local julia and no
+    // params.julia_depot it becomes "$PWD/.julia-depot:", whose trailing colon
+    // is Julia's own notation for "then the default depots".
+    def depot_tail = params.julia_depot ?: '\${JULIA_DEPOT_PATH:-}'
+    def jl_env = "export JULIA_DEPOT_PATH=\"\$PWD/.julia-depot:${depot_tail}\"" +
+                 "\n    export JULIA_PROJECT='${jl_project}'"
     def jl_version = params.julia_exe ? params.julia_exe : 'julia'
     def pwmcos_block = params.pwmcos ? """
     # PWMcos ON. The PFM becomes a force-field term, so this arm imposes the
