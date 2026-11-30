@@ -73,16 +73,39 @@ WORK=$(awk -F'\t' 'NR==1{for(i=1;i<=NF;i++) if($i=="work_dir") c=i; next}
                    {print $c}' "$JOBS" | sort -u | sed -n "${TASK}p")
 [ -n "$WORK" ] || { echo "array task $TASK has no work_dir in $JOBS" >&2; exit 1; }
 
-PROJECT="$PWD"
+PROJECT="$(pwd -P)"
+# The PHYSICAL path, not $PWD: $PWD is the shell's logical path and can run
+# through a symlink or a second mount of the same filesystem. Binding a logical
+# path that does not exist by that name inside the container is how the working
+# directory silently ends up somewhere else.
+case "$WORK" in
+    /*) WORK_ABS="$WORK" ;;
+    *)  WORK_ABS="$PROJECT/$WORK" ;;
+esac
+[ -d "$WORK_ABS" ] || { echo "no work directory $WORK_ABS" >&2; exit 1; }
+
 module load singularity
 
-echo "task $TASK: $WORK"
-cd "$WORK"
+echo "task $TASK: $WORK_ABS"
+
+# Fail with the path in the message rather than letting Rosetta report
+# "Option file open failed for: 'flags.remodel'", which says nothing about
+# where it looked.
+[ -f "$WORK_ABS/flags.remodel" ] || {
+    echo "no $WORK_ABS/flags.remodel; run bin/make_inputs.py first" >&2; exit 1; }
+[ -f "$WORK_ABS/input.pdb" ] || {
+    echo "no $WORK_ABS/input.pdb; run bin/make_inputs.py first" >&2; exit 1; }
 
 # The binary name comes from bin/probe_container.sh, not from a guess.
 REMODEL="${REMODEL_BIN:-remodel}"
 
-singularity exec --cleanenv -B "$PROJECT" "$IMAGE" \
+# --pwd sets the working directory INSIDE the container. Without it singularity
+# inherits the host CWD only when that path resolves identically inside, and
+# otherwise lands elsewhere - at which point every relative path in the flag
+# file, and every output Rosetta writes, goes to the wrong place. The flag file
+# is @-included relative to that directory.
+echo "exec: pwd=$WORK_ABS bind=$PROJECT image=$IMAGE"
+singularity exec --cleanenv -B "$PROJECT" --pwd "$WORK_ABS" "$IMAGE" \
     "$REMODEL" @flags.remodel \
     -run:constant_seed -run:jran $(( 1111111 + TASK ))
 
@@ -90,6 +113,6 @@ singularity exec --cleanenv -B "$PROJECT" "$IMAGE" \
 # when num_trajectory > 1; the trajectory outputs are 1.pdb, 2.pdb, ... This
 # check reads those and writes insert_selected.pdb.
 python3 "$PROJECT/rosetta_gaps/bin/check_models.py" \
-    --work-dir . --stage insert
+    --work-dir "$WORK_ABS" --stage insert
 
 echo "task $TASK done"
