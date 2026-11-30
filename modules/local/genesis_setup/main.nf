@@ -1,13 +1,25 @@
 // Build CG topology and coordinates for one oligo with the GENESIS-CG-tool.
 //
-// Flags are taken from the published GENESIS CG tutorials, not from memory:
-//   build_dna.jl -s <fasta> -C -o <prefix>        (DNA, 3SPN.2C)
-//   aa_2_cg.jl <pdb> --force-field-protein AICG2+ --force-field-DNA 3SPN.2C
-//   aa_2_cg.jl <pdb> --pwmcos -p <pfm> --patch <itp> --pwmcos-scale --pwmcos-shift
+// aa_2_cg.jl flags RECONCILED against `aa_2_cg.jl -h` from genesis_cg_tool
+// 52b13a3a (the genesis-cg image). Confirmed present, with the help's own
+// types and defaults:
+//   --force-field-protein (default "AICG2+")   --force-field-DNA (default "3SPN.2C")
+//   --output-name   --pwmcos   -p/--pfm   --pwmcos-scale (Float64, 1.0)
+//   --pwmcos-shift (Float64, 0.0)   --patch ("Append (apply patch) to .itp file")
+//   --mmCIF ("Use mmCIF format PDB file as input")
+// The two force-field flags are the tool's own defaults; they are passed
+// explicitly so the run report records them rather than relying on a default.
 //
-// UNVERIFIED: nothing here was executed during authoring - GENESIS was not
-// available. Run `aa_2_cg.jl -h` and `build_dna.jl -h` on the cluster and
-// reconcile every flag before a production run.
+// STILL UNVERIFIED, and listed in the handover:
+//   * build_dna.jl's flags (-s/-C/-o). Its -h has not been read.
+//   * that the tool names its outputs <output-name>_cg.itp and
+//     <output-name>_cg.gro. The whole script downstream assumes that suffix.
+//   * the hand-assembled [molecules]/[cg_ele_chain_pairs] .top below.
+//
+// Worth knowing if DNA is ever passed through aa_2_cg.jl rather than built by
+// build_dna.jl: --3spn-param defaults to 0, which the help glosses as "no
+// params". Asking for --force-field-DNA 3SPN.2C without it yields a system
+// with no DNA parameters and no error.
 process GENESIS_SETUP {
     label 'analysis'
     tag  "${sequence_id}"
@@ -47,6 +59,11 @@ process GENESIS_SETUP {
               "julia and genesis_cg_tool. Neither is set."
     }
     def tool = params.genesis_cg_tool
+    // aa_2_cg.jl takes a positional PDB and reads mmCIF only with --mmCIF.
+    // prepare_structures.py writes .wt.cif, so an mmCIF reaching the
+    // prepared_structures sheet is the expected case, not an edge one.
+    def cif_flag = cgas_pdb.name.toLowerCase() =~ /\.(cif|mmcif)(\.gz)?$/ ?
+                   '--mmCIF ' : ''
     // The scripts carry a `#!/usr/bin/env julia` shebang, which needs julia on
     // PATH and ignores --project. Calling julia explicitly removes both
     // problems; inside a container the shebang is used as before.
@@ -91,10 +108,27 @@ process GENESIS_SETUP {
     ${jl} ${tool}/tools/modeling/DNA_general/build_dna.jl \\
         -s ${seq_fasta} -C -o ${prefix}_dna 2>&1 | tee ${prefix}_setup.log
 
-    ${jl} ${tool}/src/aa_2_cg.jl ${cgas_pdb} \\
+    ${jl} ${tool}/src/aa_2_cg.jl ${cgas_pdb} ${cif_flag}\\
         --force-field-protein AICG2+ \\
         --force-field-DNA 3SPN.2C \\
         --output-name cgas 2>&1 | tee -a ${prefix}_setup.log
+
+    # An mmCIF read as a PDB yields no ATOM records, so the tool writes an
+    # EMPTY system rather than failing - the bead map and every occupancy
+    # profile downstream would then be silently wrong. Assert instead.
+    for f in cgas_cg.itp cgas_cg.gro; do
+        if [ ! -s "\$f" ]; then
+            echo "aa_2_cg.jl produced no \$f from ${cgas_pdb}." >&2
+            echo "If that file is mmCIF, --mmCIF must be passed; this run used" >&2
+            echo "  '${cif_flag}'" >&2
+            exit 1
+        fi
+    done
+    if [ "\$(grep -c '^ *[0-9]' cgas_cg.gro || true)" -lt 3 ]; then
+        echo "cgas_cg.gro has fewer than 3 coordinate lines: the structure" >&2
+        echo "parsed to an empty or near-empty system." >&2
+        exit 1
+    fi
 ${pwmcos_block}
     mkdir -p top
     cp ${prefix}_dna_cg.itp cgas_cg.itp top/
@@ -142,7 +176,7 @@ ${pwmcos_block}
 
     cat <<-VERSIONS > versions.yml
 	"${task.process}":
-	    genesis_cg_tool: "UNVERIFIED - record the checkout commit"
+	    genesis_cg_tool: "\$(git -C ${tool} rev-parse HEAD 2>/dev/null || echo 'not a git checkout')"
 	    julia: \$(${jl_version} --version | awk '{print \$3}')
 	VERSIONS
     """
