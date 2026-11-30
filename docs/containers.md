@@ -49,6 +49,14 @@ fetches the same image at the same time and races on one cache entry. The cache
 belongs inside the project on BeeGFS, which is what
 `SINGULARITY_CACHEDIR="$PWD/.singularity/cache"` sets.
 
+**Recipes have a size limit.** Wave refuses a container file over 10000 bytes,
+and a 9533-byte `genesis-cg.def` was rejected — 9533 base64-encodes to 12712,
+so the limit is very likely applied to the encoded payload, putting the raw
+budget near 7500 bytes. Long explanation goes in a companion `.md` beside the
+recipe (see `.singularity/recipes/genesis-cg.md`), never into the `.def`.
+`tests/test_recipe_size.py` fails below that margin, so this is caught in the
+suite rather than after a build round-trip.
+
 Recipes build unprivileged, so they are single-stage and copy no local files:
 `pixi.toml` and `pixi.lock` are downloaded from this repository at a pinned
 commit and verified against checksums written into the recipe, which means the

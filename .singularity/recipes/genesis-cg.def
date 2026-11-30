@@ -1,35 +1,19 @@
-# Singularity recipe: GENESIS atdyn (coarse-grained MD) plus genesis_cg_tool and
-# the Julia it needs. Deliberately NOT specific to one project: it carries the
-# engine and the model-building tool, no project data and no project scripts.
+# GENESIS atdyn + analysis tools, genesis_cg_tool, and the Julia it needs.
+# Not project-specific: engine and tooling, no project data or scripts.
+# Rationale, traps and build notes: genesis-cg.md beside this file.
 #
-# Documentation and rebuild only. The image is built on a separate platform and
-# published to a container repository; a pipeline references the published image
-# through docs/containers.tsv, never a local .sif.
-#
-# Contents, every version pinned:
-#   atdyn + the analysis tools   GENESIS at commit 7c7425ce (v2.2 line)
-#   genesis_cg_tool              commit 52b13a3a
-#   Julia                        1.10.14 (LTS)
-#   ArgParse.jl                  1.2.0, the tool's only Julia dependency
-#
-# cgdyn and spdyn are NOT in the image. --disable-mpi is kept, and GENESIS's
-# configure.ac sets enable_cgdyn=no whenever enable_mpi=no, so an MPI-free build
-# yields atdyn and the analysis tools only. atdyn is the engine the CG work
-# needs: multi-basin is atdyn-only and the CG objects live in it. For cgdyn,
-# build a second image with MPI.
-#
-# Single stage and no %files, because the build platform builds unprivileged
-# (proot), where copying between stages fails on chown. Everything is fetched
-# over the network at a pinned commit or version and checked before use.
+# KEEP THIS FILE SMALL. Wave rejects a container file over 10000 bytes, and the
+# limit appears to apply to the encoded payload, so the raw budget is about
+# 7500 bytes; a 9533-byte version of this recipe was refused. Long explanations
+# belong in genesis-cg.md, which has no limit. tests/test_recipe_size.py fails
+# before a build is attempted.
 
 Bootstrap: docker
-# UNVERIFIED: tag not checked against docker.io from the build session. Chosen
-# because Ubuntu 24.04 is the platform the GENESIS build was actually exercised
-# on, with the same gfortran 13.3 and the same configure line.
+# UNVERIFIED: tag not checked against docker.io (unreachable from the cloud
+# session). Ubuntu 24.04 is where this build was exercised, gfortran 13.3.
 From: ubuntu:24.04
 
 %post -c /bin/bash
-    # bash, not the default /bin/sh (dash), so pipefail is available.
     set -euo pipefail
 
     GENESIS_REPO="https://github.com/genesis-release-r-ccs/genesis.git"
@@ -42,125 +26,95 @@ From: ubuntu:24.04
     MARCH=x86-64-v3
 
     export DEBIAN_FRONTEND=noninteractive
-    # Unprivileged builds print "chown to _apt ... failed" warnings here; they
-    # are harmless. autoconf alone is not enough: src/Makefile.in is not
-    # committed in GENESIS, so autoreconf must be able to run automake.
+    # automake is required, not optional: src/Makefile.in is not committed in
+    # GENESIS, so autoconf alone yields a configure that cannot run.
+    # "chown to _apt ... failed" warnings in unprivileged builds are harmless.
     apt-get update
     apt-get install -y --no-install-recommends \
         gfortran gcc make autoconf automake libopenblas-dev \
         git curl ca-certificates
     rm -rf /var/lib/apt/lists/*
 
-    # ---------------------------------------------------------------- GENESIS
+    # ---- GENESIS
     git clone "$GENESIS_REPO" /tmp/genesis
     cd /tmp/genesis
     git checkout --quiet "$GENESIS_COMMIT"
-    # A clone is pinned by the SHA, but assert it rather than trust the checkout
-    # to have done what was asked.
     test "$(git rev-parse HEAD)" = "$GENESIS_COMMIT"
-
     autoreconf -i
 
-    # Double precision on purpose. --enable-mixed, --enable-single and
-    # --enable-gpu each set enable_atdyn=no in configure.ac, so the configure
-    # line the CGDYN INSTALL documents produces a successful build with no atdyn
-    # in it. --without-lapack is also unusable: it configures cleanly and then
-    # fails at link on ddot_, dgesv_ and friends from at_rpath_mep.f90 and
-    # at_vibration.f90, which compile regardless. OpenBLAS covers BLAS and
-    # LAPACK together.
-    #
-    # -march is an explicit baseline, never native: the image is built on one
-    # machine and run on another, and a native build dies with an illegal
-    # instruction on an older host. x86-64-v3 (AVX2/FMA, Haswell and later)
-    # keeps the image portable while covering the Cascade Lake nodes this was
-    # sized for. No -rpath flags are needed here, unlike a module-based build:
-    # libopenblas and libgfortran are in the image's own default search path.
+    # Double precision: --enable-mixed/-single/-gpu each set enable_atdyn=no in
+    # configure.ac, so the documented line builds successfully WITHOUT atdyn.
+    # --without-lapack configures and then fails at link; OpenBLAS covers BLAS
+    # and LAPACK. -march is an explicit baseline, never native: the image runs
+    # on a different machine than it is built on. No -rpath needed here, unlike
+    # a module-based build - the libraries are in the image's default paths.
     ./configure --disable-mpi \
                 --prefix=/opt/genesis \
                 --with-march="$MARCH" \
                 FC=gfortran CC=gcc \
                 LAPACK_LIBS="-lopenblas"
 
-    # The documented trap is a build that succeeds with atdyn missing, so assert
-    # the generated makefile before spending the compile.
+    # Assert before spending the compile: a build with atdyn missing succeeds.
     grep -qE '^ATDYN_DIR = atdyn$' src/Makefile
     grep -qE '^CGDYN_DIR = *$' src/Makefile
 
-    # lib and atdyn build correctly in parallel. The ANALYSIS tree does not:
-    # observed in a test build, make -j compiled rc_control.f90 twice at once in
-    # src/analysis/converter/remd_convert and the two processes collided
-    # renaming the module file -
-    #   f951: Fatal Error: Cannot rename module file 'rc_control_mod.mod0' to
-    #         'rc_control_mod.mod': No such file or directory
-    # followed by "Cannot open module file 'rc_control_mod.mod'" in the next
-    # file. It is a race, so it does not always fire, which is exactly why the
-    # analysis tree is built serially here rather than being left to chance in
-    # an image that gets rebuilt rarely.
+    # The analysis tree does NOT build in parallel: make -j compiles
+    # rc_control.f90 twice in analysis/converter/remd_convert and the two
+    # collide renaming the module file. It is a race, so it fires only
+    # sometimes. lib and atdyn parallelise cleanly. See genesis-cg.md.
     make -j"$(nproc)" -C src/lib
     make -j"$(nproc)" -C src/atdyn
     make -C src/analysis
     make install
     test -x /opt/genesis/bin/atdyn
-
     cd /
     rm -rf /tmp/genesis
 
-    # ------------------------------------------------------------------ Julia
-    # The cluster's Julia module is a juliaup launcher whose depot is
-    # admin-owned, so it cannot install anything; the official portable tarball
-    # is used instead. Verified against Julia's own published checksum file for
-    # this exact version rather than a constant written here, so there is no
-    # hand-copied hash to go stale.
+    # ---- Julia, verified against Julia's own published checksum for this
+    # version, so there is no hand-copied hash here to go stale.
     cd /tmp
     curl -fsSLO "${JULIA_BASE}/linux/x64/${JULIA_VERSION%.*}/julia-${JULIA_VERSION}-linux-x86_64.tar.gz"
     curl -fsSLO "${JULIA_BASE}/checksums/julia-${JULIA_VERSION}.sha256"
     grep "julia-${JULIA_VERSION}-linux-x86_64.tar.gz" "julia-${JULIA_VERSION}.sha256" | sha256sum -c -
     mkdir -p /opt/julia
     tar -xzf "julia-${JULIA_VERSION}-linux-x86_64.tar.gz" -C /opt/julia --strip-components=1
-    rm -f "julia-${JULIA_VERSION}-linux-x86_64.tar.gz" "julia-${JULIA_VERSION}.sha256"
+    rm -f "julia-${JULIA_VERSION}"*
     /opt/julia/bin/julia --version
 
-    # --------------------------------------------------------- genesis_cg_tool
+    # ---- genesis_cg_tool
     git clone "$CGTOOL_REPO" /opt/genesis_cg_tool
     cd /opt/genesis_cg_tool
     git checkout --quiet "$CGTOOL_COMMIT"
     test "$(git rev-parse HEAD)" = "$CGTOOL_COMMIT"
 
     # opt/dependency.jl is a bare Pkg.add("ArgParse"), which resolves to
-    # whatever is current on the day of the build. The repository ships no
-    # Project.toml or Manifest.toml, so one is created here with the version
-    # pinned, and the resulting Manifest.toml is baked into the image: the
-    # dependency is then fixed for the life of the image rather than per build.
+    # whatever is current on the build day, and the repo ships no Project.toml.
+    # Pin the version and bake the Manifest.toml in, so the dependency is fixed
+    # for the life of the image. Precompiled here: the image is read-only.
     export JULIA_DEPOT_PATH=/opt/julia-depot
     /opt/julia/bin/julia --project=/opt/genesis_cg_tool -e \
         "import Pkg; Pkg.add(name=\"ArgParse\", version=\"${ARGPARSE_VERSION}\"); Pkg.instantiate(); Pkg.precompile(); Pkg.status()"
-
-    # Precompiled at build time so nothing needs to write to the depot at run
-    # time, which matters because the image is read-only.
     chmod -R a+rX /opt/julia-depot /opt/genesis_cg_tool /opt/genesis
 
 %environment
     export PATH=/opt/genesis/bin:/opt/julia/bin:$PATH
     export JULIA_DEPOT_PATH=/opt/julia-depot
-    # The tool is run as `julia --project=/opt/genesis_cg_tool <script>`; this
-    # makes a bare `julia` pick the same pinned environment.
     export JULIA_PROJECT=/opt/genesis_cg_tool
     export GENESIS_CG_TOOL=/opt/genesis_cg_tool
-    # atdyn is OpenMP-threaded and OpenBLAS spawns its own pool. Left unset,
-    # both default to every core on the host, which oversubscribes a Slurm task
-    # that asked for a few CPUs. A caller sets these from task.cpus.
+    # atdyn is OpenMP-threaded and OpenBLAS spawns its own pool; left unset both
+    # take every core on the host and oversubscribe a Slurm task. Callers set
+    # these from task.cpus.
     export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
     export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
 
 %test
     set -eu
-    # atdyn with no arguments prints usage and exits non-zero, so the test is
-    # that it RUNS: a loader error or an illegal instruction looks different.
+    # atdyn with no arguments prints usage; the test is that it RUNS, since a
+    # loader error or an illegal instruction looks different.
     atdyn 2>&1 | head -5 || true
     test -x /opt/genesis/bin/atdyn
     julia --version
     julia -e 'using ArgParse; println("ArgParse ok")'
-    test -f /opt/genesis_cg_tool/src/aa_2_cg.jl
     julia /opt/genesis_cg_tool/src/aa_2_cg.jl --help > /dev/null
 
 %labels
@@ -174,18 +128,13 @@ From: ubuntu:24.04
     argparse.version 1.2.0
 
 %help
-    GENESIS atdyn (commit 7c7425ce, v2.2 line) built without MPI, double
-    precision, -march=x86-64-v3, OpenBLAS for BLAS and LAPACK; plus
-    genesis_cg_tool (commit 52b13a3a) with Julia 1.10.14 and ArgParse 1.2.0 in a
-    pinned project environment.
+    GENESIS atdyn (7c7425ce, v2.2 line): no MPI, double precision,
+    -march=x86-64-v3, OpenBLAS for BLAS and LAPACK. Plus genesis_cg_tool
+    (52b13a3a) with Julia 1.10.14 and ArgParse 1.2.0 pinned.
 
-    atdyn is on PATH. The CG tool is at $GENESIS_CG_TOOL, run as
+    atdyn is on PATH. The CG tool is at $GENESIS_CG_TOOL:
       julia --project=$GENESIS_CG_TOOL $GENESIS_CG_TOOL/src/aa_2_cg.jl ...
 
     cgdyn and spdyn are absent: --disable-mpi disables them in GENESIS's own
-    configure.
-
-    -O3 -ffast-math is GENESIS's default and permits reassociation, so a
-    recorded seed does not give bit-identical trajectories across a rebuild, a
-    different -march or a different compiler. "Same seed, same result" holds
-    for one image, which is the reason to pin the image by digest downstream.
+    configure. -O3 -ffast-math is GENESIS's default and permits reassociation,
+    so a seed gives bit-identical trajectories only for one image.
