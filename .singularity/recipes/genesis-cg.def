@@ -98,7 +98,9 @@ From: ubuntu:24.04
 
 %environment
     export PATH=/opt/genesis/bin:/opt/julia/bin:$PATH
-    export JULIA_DEPOT_PATH=/opt/julia-depot
+    # Writable scratch FIRST: the baked depot is read-only, and a
+    # precompilation miss there is fatal (EROFS). A caller's value wins.
+    export JULIA_DEPOT_PATH="${JULIA_DEPOT_PATH:-/tmp/julia-depot-$(id -u):/opt/julia-depot}"
     export JULIA_PROJECT=/opt/genesis_cg_tool
     export GENESIS_CG_TOOL=/opt/genesis_cg_tool
     # atdyn is OpenMP-threaded and OpenBLAS spawns its own pool; left unset both
@@ -107,6 +109,7 @@ From: ubuntu:24.04
     export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
     export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1}
 
+# NOT RUN BY WAVE - documentation only. Run it with: singularity test <image>.
 %test
     set -eu
     # atdyn with no arguments prints usage; the test is that it RUNS, since a
@@ -128,13 +131,7 @@ From: ubuntu:24.04
     argparse.version 1.2.0
 
 %help
-    GENESIS atdyn (7c7425ce, v2.2 line): no MPI, double precision,
-    -march=x86-64-v3, OpenBLAS for BLAS and LAPACK. Plus genesis_cg_tool
-    (52b13a3a) with Julia 1.10.14 and ArgParse 1.2.0 pinned.
-
-    atdyn is on PATH. The CG tool is at $GENESIS_CG_TOOL:
-      julia --project=$GENESIS_CG_TOOL $GENESIS_CG_TOOL/src/aa_2_cg.jl ...
-
-    cgdyn and spdyn are absent: --disable-mpi disables them in GENESIS's own
-    configure. -O3 -ffast-math is GENESIS's default and permits reassociation,
-    so a seed gives bit-identical trajectories only for one image.
+    GENESIS atdyn (7c7425ce, v2.2) and genesis_cg_tool (52b13a3a) with Julia
+    1.10.14 and ArgParse 1.2.0. atdyn is on PATH; the CG tool is at
+    $GENESIS_CG_TOOL. cgdyn and spdyn are absent (--disable-mpi). Full notes:
+    genesis-cg.md in the source repository.

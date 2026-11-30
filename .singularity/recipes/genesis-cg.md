@@ -95,6 +95,45 @@ run on another; a native build dies with an illegal instruction on an older
 host. v3 (AVX2/FMA, Haswell and later) covers the Cascade Lake nodes this was
 sized for while keeping the image portable.
 
+## The baked Julia depot is read-only, and that matters
+
+`/opt/julia-depot` is inside the image, so it cannot be written at run time.
+Julia writes a precompilation cache to the **first** depot on
+`JULIA_DEPOT_PATH` and reads from the rest, so any cache miss against a
+read-only depot is fatal:
+
+```
+ERROR: LoadError: IOError: open("/opt/julia-depot/compiled/v1.10/ArgParse/
+  apuSZ_gFADj.ji.pidfile", 194, 292): read-only file system (EROFS)
+```
+
+Observed on the published image with
+`julia /opt/genesis_cg_tool/src/aa_2_cg.jl -h`. The cache is built in `%post`,
+so in principle it should hit — but *why* it missed is not established, and a
+recipe should not depend on it hitting. Two changes, belt and braces:
+
+- `%environment` prepends a writable scratch
+  (`/tmp/julia-depot-$(id -u):/opt/julia-depot`) unless the caller sets
+  `JULIA_DEPOT_PATH`, so interactive use works out of the box.
+- `GENESIS_SETUP` prepends `$PWD/.julia-depot`, the task's own work directory:
+  writable, private to the task, and discarded with the task. It appends the
+  inherited value rather than replacing it, so in the container the result is
+  `$PWD/.julia-depot:/opt/julia-depot` and with a local julia and no
+  `params.julia_depot` it is `$PWD/.julia-depot:`, whose trailing colon is
+  Julia's own notation for "then the default depots".
+
+The cost of a miss is then a few seconds of recompilation per task instead of a
+dead task.
+
+## `%test` is not run by Wave
+
+`singularity build` executes `%test` at the end of a build. The Wave build
+service does not, so that section is documentation. It gave false assurance
+once already: it contains `julia /opt/genesis_cg_tool/src/aa_2_cg.jl --help`,
+which is exactly the command that later failed with the EROFS error above. Run
+it by hand against a pulled image — `singularity test <image>.sif` — before
+trusting a new build.
+
 ## Julia and the CG tool's dependency
 
 The cluster's Julia module is a juliaup launcher whose depot is admin-owned, so
