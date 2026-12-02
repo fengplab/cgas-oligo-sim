@@ -19,8 +19,21 @@ So:
 
 | stage | tool | job |
 | - | - | - |
-| 1 | `remodel` | insert the missing residues from a blueprint, close the chain |
-| 2 | `loopmodel` | resample each inserted span with NGK, `extend` set |
+| 1 | `remodel` | insert the missing residues from a blueprint (`-remodel:quick_and_dirty true`, fragment insertion only) |
+| 2 | `loopmodel` | build and close each span with NGK, `extend` set |
+
+Stage 1 does **not** close the loops, on purpose. `-remodel:quick_and_dirty
+true` is Rosetta's "only do fragment insertion", and stage 2's `extend` flag
+discards whatever conformation stage 1 produced, so refining toward a 0.07 A
+closure in stage 1 is work whose entire product is thrown away. A first attempt
+without it spent 35 hours in `design_refine`, missed the closure threshold by
+0.034 A, and kept zero poses.
+
+Consequently `check_models.py --stage insert` **tolerates a break inside a loop
+span** and records it as a note, while refusing one outside. Stage 2 tolerates
+nothing: its output is what gets promoted, and `genesis_cg_tool` records the
+measured C-alpha distance as the bond's `r0`, so a break that survives becomes a
+stretched equilibrium bond with no restoring force and no error anywhere.
 
 Stage 2's loop file sets the extend flag, which randomises the span with
 idealised geometry before sampling. Stage 1's conformation is therefore
@@ -179,6 +192,8 @@ that the chain relaxed.
 | - | - | - |
 | DNA and ions stay in the pose | keep | `--no-keep-nucleic`, `--no-keep-het` |
 | models per structure | 500 | `--nstruct` |
+| Remodel trajectories | 10 | `--num-trajectory` (Rosetta's own default) |
+| Remodel models kept | 5 | `--save-top` |
 | flank each side of a rebuilt span | 2 | `--flank` |
 | longest run to attempt | 12 residues | `--max-len` (on `find_gaps.py`) |
 | method | NGK | `--compare-gap <id>` also runs KIC-with-fragments on one loop |

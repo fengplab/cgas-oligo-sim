@@ -93,21 +93,45 @@ def sequence(chain: gemmi.Chain) -> str:
     return "".join(letters)
 
 
-def chain_breaks(chain: gemmi.Chain, lo: float, hi: float) -> list[str]:
-    bad = []
+def chain_breaks(chain: gemmi.Chain, lo: float, hi: float,
+                 tolerate: set[int] | None = None) -> tuple[list[str], list[str]]:
+    """Consecutive C-N distances outside [lo, hi].
+
+    Returns (refused, tolerated). A break is tolerated when BOTH residues of
+    the peptide bond are in `tolerate`, which stage 1 fills with the residues
+    of every loop definition plus one on each side.
+
+    Why stage 1 tolerates any break at all: its output is the input to
+    loopmodel, whose loop file sets the extend flag - the span is randomised
+    with idealised geometry and rebuilt, so a break there is discarded rather
+    than inherited. The flanking bond is included because KIC can move the
+    anchors' phi/psi even though their C-alpha stays fixed, so it can close
+    that bond too.
+
+    Why it still refuses a break outside: nothing downstream rebuilds those
+    residues. A break that survives into the promoted structure becomes the
+    equilibrium bond length of the AICG2+ topology - genesis_cg_tool's
+    coarse_graining.jl records the MEASURED C-alpha distance as r0 - so the
+    simulation holds the chain stretched open with no restoring force and no
+    error anywhere. Stage 2's check tolerates nothing for the same reason.
+    """
+    tolerate = tolerate or set()
+    refused, tolerated = [], []
     residues = list(chain)
     for i in range(len(residues) - 1):
+        a, b = residues[i].seqid.num, residues[i + 1].seqid.num
         c = residues[i].find_atom("C", "*")
         n = residues[i + 1].find_atom("N", "*")
         if c is None or n is None:
-            bad.append(f"{residues[i].seqid.num}->{residues[i+1].seqid.num}: "
-                       f"missing backbone {'C' if c is None else 'N'}")
+            refused.append(f"{a}->{b}: missing backbone "
+                           f"{'C' if c is None else 'N'}")
             continue
         d = c.pos.dist(n.pos)
-        if not (lo <= d <= hi):
-            bad.append(f"{residues[i].seqid.num}->{residues[i+1].seqid.num}: "
-                       f"C-N {d:.2f} A")
-    return bad
+        if lo <= d <= hi:
+            continue
+        where = tolerated if (a in tolerate and b in tolerate) else refused
+        where.append(f"{a}->{b}: C-N {d:.2f} A")
+    return refused, tolerated
 
 
 def direct_rmsd(ref: list[gemmi.Position], mob: list[gemmi.Position]) -> float:
@@ -257,6 +281,14 @@ def main() -> None:
 
     loops = loop_indices(prov)
     n_full = len(numbering)
+
+    # Residue NUMBERS (1-based, as Rosetta writes them) of every loop
+    # definition, widened by one on each side. Only stage 1 uses it.
+    tolerate: set[int] = set()
+    if args.stage == "insert":
+        for lp in prov.get("loops", []):
+            tolerate.update(range(max(1, lp["lo"] - 1),
+                                  min(n_full, lp["hi"] + 1) + 1))
     if args.stage == "insert":
         # Remodel's output has the full sequence; the only positions that can
         # legitimately differ from the input are the inserted residues and
@@ -281,15 +313,24 @@ def main() -> None:
         ca = ca_positions(chain)
         seq = sequence(chain)
         problems: list[str] = []
+        # Tolerated findings are RECORDED, not hidden: a pose accepted with
+        # four open loops should say so in the report.
+        notes: list[str] = []
         if seq != expected:
             problems.append(
                 f"sequence differs from expected ({len(seq)} vs "
                 f"{len(expected)} residues)")
         else:
-            breaks = chain_breaks(chain, *args.bond_range)
-            if breaks:
-                problems.append(f"{len(breaks)} backbone break(s): "
-                                + "; ".join(breaks[:3]))
+            refused_breaks, ok_breaks = chain_breaks(
+                chain, *args.bond_range, tolerate=tolerate)
+            if refused_breaks:
+                problems.append(f"{len(refused_breaks)} backbone break(s) "
+                                "outside every loop: "
+                                + "; ".join(refused_breaks[:3]))
+            if ok_breaks:
+                notes.append(f"{len(ok_breaks)} break(s) inside a loop span, "
+                             "which stage 2 rebuilds: "
+                             + "; ".join(ok_breaks[:3]))
             if any(p is None for p in ca):
                 problems.append("residue(s) without a C-alpha")
             elif fixed_pairs:
@@ -310,7 +351,8 @@ def main() -> None:
                             f"residues outside every loop moved: C-alpha RMSD "
                             f"{drift:.2f} A > {args.fixed_tol}")
         rows.append({"model": path, "valid": "no" if problems else "yes",
-                     "problems": "; ".join(problems)})
+                     "problems": "; ".join(problems),
+                     "notes": "; ".join(notes)})
         if not problems:
             good.append((path, st, ca))
 
@@ -373,6 +415,7 @@ def main() -> None:
         "model": label(r["model"]),
         "valid": r["valid"],
         "problems": r["problems"],
+        "notes": r["notes"],
         "total_score": ("" if score_of(r["model"]) == float("inf")
                         else f"{score_of(r['model']):.3f}"),
     } for r in rows])

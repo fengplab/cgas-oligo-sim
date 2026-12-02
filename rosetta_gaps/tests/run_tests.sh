@@ -109,20 +109,51 @@ dies python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps.tsv" \
 
 echo
 echo "== check_models, stage insert =="
-for defect in none break sequence drift; do
+# 'break' is INSIDE a loop span, so stage 1 accepts it and records a note:
+# loopmodel's extend flag rebuilds that span, and chasing closure in stage 1 is
+# work that gets discarded. 'break-outside' is in a residue no loop covers, and
+# nothing downstream rebuilds those - a break there would end up as the
+# equilibrium bond length of the AICG2+ topology - so it must be refused.
+for defect in none break break-outside sequence drift; do
     rm -f "${W:?}"/[0-9]*.pdb "${W:?}"/insert_selected.pdb
     python3 "$HERE/make_fake_models.py" --work-dir "$W" --mode insert -n 3 \
         --defect "$defect" >/dev/null
     python3 "$RG/bin/check_models.py" --work-dir "$W" --stage insert \
         >"$T/insert_$defect.log" 2>&1 || true
     verdict=$(awk -F'\t' 'NR==2{print $2}' "$W/insert_report.tsv")
-    if [ "$defect" = none ]; then
-        is "clean candidate accepted" "$verdict" "yes"
-    else
-        is "$defect candidate rejected" "$verdict" "no"
-    fi
+    case "$defect" in
+        none)  is "clean candidate accepted" "$verdict" "yes" ;;
+        break) is "in-loop break accepted at stage 1" "$verdict" "yes"
+               has "and recorded as a note" "inside a loop span" \
+                   "$W/insert_report.tsv" ;;
+        break-outside)
+               is "break-outside candidate rejected" "$verdict" "no"
+               has "reported as a C-N distance" "C-N" \
+                   "$W/insert_report.tsv"
+               has "named as outside every loop" "outside every loop" \
+                   "$W/insert_report.tsv" ;;
+        *)     is "$defect candidate rejected" "$verdict" "no" ;;
+    esac
 done
-has "break reported as a C-N distance" "C-N" "$W/insert_report.tsv" || true
+
+# The same break must NOT be tolerated at stage 2: that output is what gets
+# promoted, and genesis_cg_tool records the measured C-alpha distance as the
+# bond's r0, so a surviving break becomes a stretched equilibrium bond with no
+# restoring force and no error.
+rm -f "${W:?}"/[0-9]*.pdb
+python3 "$HERE/make_fake_models.py" --work-dir "$W" --mode insert -n 1 >/dev/null
+python3 "$RG/bin/check_models.py" --work-dir "$W" --stage insert >/dev/null 2>&1
+rm -rf "${W:?}/models"
+python3 "$HERE/make_fake_models.py" --work-dir "$W" --mode ngk -n 2 \
+    --amplitude 0.0 >/dev/null
+python3 "$HERE/make_fake_models.py" --work-dir "$W" --mode insert -n 1 \
+    --defect break >/dev/null
+cp "$W/1.pdb" "$W/models/ngk_0099.pdb"
+python3 "$RG/bin/check_models.py" --work-dir "$W" --stage ngk \
+    > "$T/ngk_break.log" 2>&1 || true
+is "in-loop break refused at stage 2" \
+   "$(awk -F'\t' '$1=="models/ngk_0099.pdb"{print $2}' "$W/ngk_report.tsv")" "no"
+rm -f "${W:?}"/[0-9]*.pdb "${W:?}/models/ngk_0099.pdb"
 rm -f "${W:?}"/[0-9]*.pdb
 python3 "$HERE/make_fake_models.py" --work-dir "$W" --mode insert -n 1 >/dev/null
 python3 "$RG/bin/check_models.py" --work-dir "$W" --stage insert >/dev/null 2>&1

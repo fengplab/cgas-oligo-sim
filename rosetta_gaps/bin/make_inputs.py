@@ -199,10 +199,11 @@ def main() -> None:
                     help="loopmodel models per gap (default 500)")
     ap.add_argument("--chunk", type=int, default=25,
                     help="models per array task (default 25)")
-    ap.add_argument("--num-trajectory", type=int, default=50,
-                    help="-remodel:num_trajectory (default 50)")
-    ap.add_argument("--save-top", type=int, default=10,
-                    help="-remodel:save_top (default 10)")
+    ap.add_argument("--num-trajectory", type=int, default=10,
+                    help="-remodel:num_trajectory (default 10, which is also "
+                         "Rosetta's own default)")
+    ap.add_argument("--save-top", type=int, default=5,
+                    help="-remodel:save_top (default 5, Rosetta's own default)")
     ap.add_argument("--rosetta-db", required=True,
                     help="-database path INSIDE the container, from "
                          "bin/probe_container.sh. Not guessed.")
@@ -342,11 +343,31 @@ def main() -> None:
             f"-run:chain {chain}",
             f"-remodel:num_trajectory {args.num_trajectory}",
             f"-remodel:save_top {args.save_top}",
-            "-remodel:quick_and_dirty false",
+            # "Only do fragment insertion" - Rosetta's own description. This
+            # skips design_refine, which is where a 35-hour run spent its time
+            # and then reported
+            #   design_refine: final chainbreak = 0.104068 at 93
+            #   DESIGN REFINE FAILED TO CLOSE STRUCTURE!!
+            #   Remodel poses remaining from original run: 0
+            # It missed by 0.034 A against the 0.07 A default
+            # -remodel:RemodelLoopMover:max_linear_chainbreak, after a single
+            # allowed_closure_attempts.
+            #
+            # Chasing that closure is work whose entire product is discarded:
+            # every loop in loops/all.loop carries the extend flag, which
+            # randomises the span with idealised geometry before KIC samples
+            # it. Stage 1 only has to put the residues in the pose with
+            # coordinates. check_models.py --stage insert therefore tolerates a
+            # break INSIDE a loop span and still refuses one outside it.
+            "-remodel:quick_and_dirty true",
             "-out:file:scorefile remodel.sc",
-            "-ex1",
-            "-ex2",
-            "-extrachi_cutoff 0",
+            # -ex1/-ex2/-extrachi_cutoff 0 are packing options. With fragment
+            # insertion only there is no design or repack for them to affect,
+            # and they are what built "7758 rotamers at 100 positions" in the
+            # run above. -remodel:design:no_design is NOT the alternative: it
+            # skips design but, per the options list, "will only output
+            # centroid level structures", and stage 2 runs loopmodel with
+            # -in:file:fullatom.
             "-overwrite",
             "",
         ]))
