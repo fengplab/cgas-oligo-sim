@@ -187,8 +187,14 @@ def main() -> None:
     ap.add_argument("--work-dir", required=True)
     ap.add_argument("--mode", choices=("insert", "ngk"), required=True)
     ap.add_argument("-n", type=int, default=3)
-    ap.add_argument("--defect", choices=("none", "break", "sequence", "drift"),
-                    default="none", help="plant this defect in candidate 1")
+    ap.add_argument("--defect",
+                    choices=("none", "break", "break-outside", "sequence",
+                             "drift"),
+                    default="none",
+                    help="plant this defect in candidate 1. 'break' puts it "
+                         "INSIDE a loop span, which stage 1 tolerates and "
+                         "stage 2 does not; 'break-outside' puts it in a "
+                         "residue no loop covers, which both refuse.")
     ap.add_argument("--amplitude", type=float, default=0.3)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -209,10 +215,18 @@ def main() -> None:
     if args.mode == "insert":
         for k in range(1, args.n + 1):
             d = args.defect if k == 1 else "none"
+            # A break outside every loop goes between two FIXED residues, so
+            # pick one with a fixed neighbour rather than the first in the
+            # list, whose neighbour may be a loop anchor.
+            outside = next((p for p in fixed if p + 1 in fixed), None)
+            if d == "break-outside" and outside is None:
+                raise SystemExit("fixture has no two adjacent non-loop "
+                                 "residues; cannot plant an outside break")
             st = build(work, prov, numbering, expected, {},
                        drop_last=(d == "sequence"),
-                       break_at=(interior[len(interior) // 2]
-                                 if d == "break" else None),
+                       break_at=(interior[len(interior) // 2] if d == "break"
+                                 else outside + 1 if d == "break-outside"
+                                 else None),
                        drift_at=(fixed[0] if d == "drift" else None))
             st.write_pdb(str(work / f"{k}.pdb"))
         print(f"wrote {args.n} insert candidate(s), defect={args.defect}")
