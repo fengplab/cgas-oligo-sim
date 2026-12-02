@@ -109,10 +109,18 @@ singularity exec --cleanenv -B "$PROJECT" --pwd "$WORK_ABS" "$IMAGE" \
     "$REMODEL" @flags.remodel \
     -run:constant_seed -run:jran $(( 1111111 + TASK ))
 
-# Remodel's job-distributor output (<input>_0001.pdb) is not the model to use
-# when num_trajectory > 1; the trajectory outputs are 1.pdb, 2.pdb, ... This
-# check reads those and writes insert_selected.pdb.
-python3 "$PROJECT/rosetta_gaps/bin/check_models.py" \
-    --work-dir "$WORK_ABS" --stage insert
-
-echo "task $TASK done"
+# The check is NOT run here. It imports gemmi, pandas and biopython, which live
+# in the pixi environment, and a compute node's bare python3 has none of them:
+#   ModuleNotFoundError: No module named 'gemmi'
+# It is a one-off step and belongs on the login node through pixi, like the
+# other Python stages. Running it here also meant a 35-hour Rosetta job ended
+# in a Python traceback that said nothing about Rosetta.
+#
+# Remodel's job-distributor output (<input>_0001.pdb) is NOT the model to use
+# when num_trajectory > 1; the trajectory outputs are 1.pdb, 2.pdb, ... That is
+# what the check reads, and it writes insert_selected.pdb.
+echo "task $TASK done. Candidates in $WORK_ABS:"
+ls -1 "$WORK_ABS"/[0-9]*.pdb 2>/dev/null || echo "  (none - read the log above)"
+echo
+echo "Next, on the login node from the project directory:"
+echo "  pixi run check-insert -- --work-dir $WORK_ABS"
