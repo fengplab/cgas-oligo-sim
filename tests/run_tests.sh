@@ -188,6 +188,59 @@ assert json.load(open('tests/out/occnb.summary.json'))['no_binding_events'] is T
 assert pd.read_csv('tests/out/occnb.occupancy.tsv',sep='\t').dwell_frac.max() == 0.0
 print('  OK zero occupancy, exit 0')"
 
+echo "--- merge_cg_system: a chain break must FAIL, not become a bond ---"
+# In AICG2+ the reference structure IS the force field: coarse_graining.jl
+# records each protein bond as CGTopBond(i, i+1, dist12) with dist12 the
+# MEASURED C-alpha distance. A break therefore becomes the bond's equilibrium
+# length - zero force at the starting geometry, so nothing pulls it closed and
+# nothing errors. The simulation holds the chain open for the whole trajectory
+# while occupancy is read off it. This is the independent guard: the tool's own
+# warning prints only with --verbose, and warns rather than failing.
+python3 - <<'PYEOF'
+import os
+os.makedirs("tests/out", exist_ok=True)
+
+def protein(path, break_before=None):
+    n, lines, x = 6, ["protein", "6"], 0.0
+    for i in range(1, n + 1):
+        x += 1.00 if i == break_before else 0.38   # nm; 0.38 nm = 3.8 A
+        lines.append(f"{i:>5}{'ALA':>5}{'CA':>5}{i:>5}"
+                     f"{x:8.3f}{0.0:8.3f}{0.0:8.3f}")
+    lines.append("  5.000   5.000   5.000")
+    open(path, "w").write("\n".join(lines) + "\n")
+
+def dna(path):
+    lines, n, res = ["dna", "PLACEHOLDER"], 0, 0
+    for _strand in (1, 2):
+        for nt in (1, 2):
+            res += 1
+            for b in (["DS", "DB"] if nt == 1 else ["DP", "DS", "DB"]):
+                n += 1
+                lines.append(f"{res:>5}{'DA':>5}{b:>5}{n:>5}"
+                             f"{0.38 * n:8.3f}{1.0:8.3f}{0.0:8.3f}")
+    lines[1] = str(n)
+    lines.append("  5.000   5.000   5.000")
+    open(path, "w").write("\n".join(lines) + "\n")
+
+protein("tests/out/merge_good.gro")
+protein("tests/out/merge_broken.gro", break_before=4)
+dna("tests/out/merge_dna.gro")
+PYEOF
+
+if ! python3 bin/merge_cg_system.py --dna tests/out/merge_dna.gro         --protein tests/out/merge_good.gro --box-angstrom 300         --out-gro tests/out/merge_ok.gro         --out-bead-map tests/out/merge_ok.tsv >/dev/null 2>&1; then
+    echo "FAIL: correctly spaced protein was rejected"; exit 1
+fi
+echo "  OK 3.8 A spacing accepted"
+
+if python3 bin/merge_cg_system.py --dna tests/out/merge_dna.gro         --protein tests/out/merge_broken.gro --box-angstrom 300         --out-gro tests/out/merge_bad.gro         --out-bead-map tests/out/merge_bad.tsv >/dev/null 2>&1; then
+    echo "FAIL: a 10 A C-alpha gap was accepted as a bond"; exit 1
+fi
+if [ -e tests/out/merge_bad.gro ]; then
+    echo "FAIL: output written despite the failure"; exit 1
+fi
+echo "  OK 10 A gap refused, and no output written"
+
+echo
 echo "--- extract_occupancy: bead-map mismatch must FAIL ---"
 head -250 tests/out/occfix.bead_map.tsv > tests/out/occfix.short.tsv
 if python3 bin/extract_occupancy.py \
