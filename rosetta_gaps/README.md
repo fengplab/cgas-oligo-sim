@@ -115,7 +115,8 @@ N=$(awk -F'\t' 'NR==1{for(i=1;i<=NF;i++) if($i=="work_dir") c=i; next} {print $c
       rosetta_gaps/work/jobs.tsv | sort -u | wc -l)
 sbatch --array=1-$N rosetta_gaps/submit_insert.sbatch rosetta_gaps/work
 
-# 4. Stage 1 check (the submit script runs it; this is the re-read).
+# 4. Stage 1 check. The submit job does NOT run it: it needs gemmi and pandas
+#    from the pixi environment, which a compute node's bare python3 lacks.
 #                                                   [cluster, login node]
 bash rosetta_gaps/bin/run_step.sh check_insert \
   python3 rosetta_gaps/bin/check_models.py \
