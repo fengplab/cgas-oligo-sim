@@ -38,6 +38,7 @@ volume a thousandfold.
 """
 
 import argparse
+import math
 import sys
 
 DNA_BEADS = {"DP", "DS", "DB"}
@@ -83,6 +84,45 @@ def read_gro(path):
                       "bead": bead_name, "xyz": rest[:3]})
     return atoms, box
 
+
+# genesis_cg_tool's own window, from coarse_graining.jl: it warns when a
+# consecutive C-alpha distance is above 4.0 A or below 3.6 A. The same numbers
+# are used here so the two cannot disagree. Angstrom; a .gro is nm.
+CA_SPACING_MIN_A = 3.6
+CA_SPACING_MAX_A = 4.0
+
+
+def check_ca_spacing(patoms, path):
+    """Refuse a protein .gro whose consecutive C-alpha spacing is impossible.
+
+    This is an independent check, not a duplicate of the tool's warning. That
+    warning only prints with --verbose, and it warns rather than failing; here
+    a bad spacing stops the system from being built at all.
+
+    It matters because of what AICG2+ does with the number: coarse_graining.jl
+    records each bond as CGTopBond(i, i+1, dist12) where dist12 is the measured
+    distance, so a chain break becomes the bond's EQUILIBRIUM length. The force
+    at the starting geometry is then zero - nothing pulls the chain closed,
+    nothing errors, and the trajectory holds it open while occupancy is read
+    off it.
+
+    A legitimate discontinuity means separate chains, which is a separate
+    protein input rather than one input with a gap in it.
+    """
+    for a, b in zip(patoms, patoms[1:]):
+        p1 = [float(v) for v in a["xyz"]]
+        p2 = [float(v) for v in b["xyz"]]
+        # .gro coordinates are nm; convert to Angstrom for the comparison.
+        d = 10.0 * math.sqrt(sum((p2[i] - p1[i]) ** 2 for i in range(3)))
+        if not (CA_SPACING_MIN_A <= d <= CA_SPACING_MAX_A):
+            die(f"{path}: C-alpha spacing between residues {a['res_no']} "
+                f"({a['res_name']}) and {b['res_no']} ({b['res_name']}) is "
+                f"{d:.2f} A, outside {CA_SPACING_MIN_A}-{CA_SPACING_MAX_A} A. "
+                "In AICG2+ that distance becomes the bond's equilibrium "
+                "length, so the break would be baked into the force field "
+                "with no restoring force and no error. Close the loop, or "
+                "pass the segments as separate --protein inputs so the "
+                "topology says they are not bonded.")
 
 def split_dna_strands(atoms, path):
     """Group DNA residues into strands.
@@ -185,6 +225,7 @@ def main() -> None:
         if n_res != len(patoms):
             die(f"{path}: {len(patoms)} beads over {n_res} residues; AICG2+ "
                 "must be 1:1")
+        check_ca_spacing(patoms, path)
         for a in patoms:
             merged.append((a["res_no"] + res_offset, a["res_name"],
                            a["bead"], a["xyz"]))

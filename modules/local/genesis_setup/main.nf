@@ -111,7 +111,8 @@ process GENESIS_SETUP {
     def pwmcos_block = params.pwmcos ? """
     # PWMcos ON. The PFM becomes a force-field term, so this arm imposes the
     # motif and cannot test whether cGAS prefers it.
-    ${jl} ${tool}/src/aa_2_cg.jl ${cgas_pdb} --pwmcos -p ${pfm} \\
+    ${jl} ${tool}/src/aa_2_cg.jl ${cgas_pdb} ${cif_flag}--pwmcos -p ${pfm} \\
+        --verbose \\
         --patch cgas_cg.itp \\
         --pwmcos-scale ${params.pwmcos_scale} \\
         --pwmcos-shift ${params.pwmcos_shift} 2>&1 | tee -a ${prefix}_setup.log
@@ -128,9 +129,16 @@ process GENESIS_SETUP {
         -s ${seq_fasta} -C -t ${params.dna_template} \\
         -o ${prefix}_dna 2>&1 | tee ${prefix}_setup.log
 
+    # --verbose is load-bearing, not chatter. genesis_cg_tool's
+    # coarse_graining.jl warns "abnormal bond length ... r0 = ..." when a
+    # consecutive C-alpha distance falls outside 3.6-4.0 A - but only
+    # `if verbose`. Without the flag the one diagnostic for a chain break in
+    # the reference structure is never printed, and the bond is still created
+    # with the measured distance as its equilibrium length.
     ${jl} ${tool}/src/aa_2_cg.jl ${cgas_pdb} ${cif_flag}\\
         --force-field-protein AICG2+ \\
         --force-field-DNA 3SPN.2C \\
+        --verbose \\
         --output-name cgas 2>&1 | tee -a ${prefix}_setup.log
 
     # An mmCIF read as a PDB yields no ATOM records, so the tool writes an
@@ -147,6 +155,22 @@ process GENESIS_SETUP {
     if [ "\$(grep -c '^ *[0-9]' cgas_cg.gro || true)" -lt 3 ]; then
         echo "cgas_cg.gro has fewer than 3 coordinate lines: the structure" >&2
         echo "parsed to an empty or near-empty system." >&2
+        exit 1
+    fi
+
+    # In AICG2+ the reference structure IS the force field: coarse_graining.jl
+    # builds every protein bond as CGTopBond(i, i+1, dist12) with dist12 the
+    # measured C-alpha distance. A chain break therefore becomes a stretched
+    # equilibrium bond - zero force at the starting geometry, so nothing pulls
+    # it closed, nothing errors, and the chain stays open for the whole
+    # trajectory while occupancy is read off it. Refuse to build a system from
+    # a structure the tool itself calls abnormal.
+    if grep -qi 'abnormal bond length' ${prefix}_setup.log; then
+        echo "genesis_cg_tool reported abnormal C-alpha bond length(s) in" >&2
+        echo "${cgas_pdb}. In AICG2+ the measured distance becomes the bond's" >&2
+        echo "equilibrium length, so this would be baked into the force field" >&2
+        echo "silently. Close or remove the break before simulating:" >&2
+        grep -i 'abnormal bond length' ${prefix}_setup.log >&2
         exit 1
     fi
 ${pwmcos_block}
