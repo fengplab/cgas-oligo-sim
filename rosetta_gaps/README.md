@@ -135,6 +135,11 @@ bash rosetta_gaps/bin/run_step.sh check_insert \
   python3 rosetta_gaps/bin/check_models.py \
     --work-dir rosetta_gaps/work/<structure_id> --stage insert
 
+# 4a. ONLY if step 4 reports "residues outside every loop moved". That is one
+#     number over the whole fixed set; this says which part of the fold
+#     disagrees and therefore what to change.      [cluster, login node]
+pixi run explain-drift -- --work-dir rosetta_gaps/work/<structure_id>
+
 # 5. Stage 2, one task per jobs.tsv row.             [cluster, sbatch]
 sbatch --array=1-$(( $(wc -l < rosetta_gaps/work/jobs.tsv) - 1 )) \
        rosetta_gaps/submit_ngk.sbatch rosetta_gaps/work
@@ -182,9 +187,25 @@ it, it belongs in the limitations of any claim that rests on that loop.
 Three checks run on every model: the sequence must match
 `expected_sequence.txt`, every consecutive C-N distance must be inside
 `--bond-range`, and residues outside every loop must not have moved
-(`--fixed-tol`). The third exists because KIC is supposed to hold them fixed,
-so a nonzero value means the loop file or the numbering was wrong rather than
-that the chain relaxed.
+(`--fixed-tol`).
+
+The third check has three possible causes, which need opposite fixes, so
+`explain_drift.py` tells them apart rather than leaving one RMSD to interpret:
+
+- **pairing** — the paired positions hold residues of different identity, or
+  the model is not the length `numbering.tsv` describes. The number is an
+  artefact of the comparison; the loop file or the numbering is wrong.
+- **hinge** — each fixed segment is internally rigid but they no longer
+  superpose together. Remodel closed the loops by rotating the fold about
+  them instead of building a loop that spans the gap. This is the dangerous
+  one: `loopmodel` holds everything outside the loop fixed, so stage 2 cannot
+  undo it, and the distorted fold would reach the force field looking clean.
+- **rebuilt** — a fixed segment is internally distorted, so residues the
+  blueprint marks `.` were not kept.
+
+Do not raise `--fixed-tol` to get past this. The tolerance is 0.1 Å because
+the residues are supposed to be untouched; a value of several Angstrom is not
+a strict-threshold problem.
 
 ## Decisions baked in, and where to change them
 

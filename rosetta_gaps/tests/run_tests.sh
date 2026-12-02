@@ -5,8 +5,8 @@
 #
 # Covers: gap enumeration and its four refusal paths, job generation and its
 # numbering, the three model-validity checks, the spread arithmetic, promotion
-# with metadata preservation, and acceptance of the promoted file by
-# bin/prepare_structures.py.
+# with metadata preservation, localisation of a fixed-set failure, and
+# acceptance of the promoted file by bin/prepare_structures.py.
 #
 # NOT covered, because Rosetta is not here: remodel, loopmodel, the flag names
 # this repository writes into flag files, container paths, and Slurm.
@@ -222,6 +222,34 @@ print(json.load(open('$T/prep/structure_preparation.json'))['structures'][0].get
 else
     bad "prepare_structures.py rejected the promoted file"; tail -5 "$T/prep.log"
 fi
+
+echo
+echo "== explain_drift, the three shapes of a fixed-set failure =="
+# check_models reports one RMSD; this localises it. A hinge (segments rigid,
+# rearranged) and a rebuilt scaffold (segments distorted) need opposite fixes,
+# and a length mismatch means the number is an artefact of the pairing.
+rm -f "${W:?}"/[0-9]*.pdb
+python3 "$HERE/make_fake_models.py" --work-dir "$W" --mode insert -n 1 >/dev/null
+python3 "$RG/bin/explain_drift.py" --work-dir "$W" >"$T/drift_clean.log" 2>&1
+has "clean model needs no localising" "nothing to localise" "$T/drift_clean.log"
+has "pairing is reported position-correct" "same residue identity" \
+    "$T/drift_clean.log"
+
+python3 "$HERE/make_hinge.py" --model "$W/1.pdb" --out "$T/hinge.pdb" \
+    --from-residue 15 --degrees 40 >/dev/null
+python3 "$RG/bin/explain_drift.py" --work-dir "$W" --model "$T/hinge.pdb" \
+    >"$T/drift_hinge.log" 2>&1
+has "rigid segments rearranged read as a hinge" "GEOMETRY, hinge" \
+    "$T/drift_hinge.log"
+has "and the hinge says stage 2 cannot repair it" "cannot repair it" \
+    "$T/drift_hinge.log"
+
+python3 "$HERE/make_hinge.py" --model "$W/1.pdb" --out "$T/short.pdb" \
+    --drop-first >/dev/null
+python3 "$RG/bin/explain_drift.py" --work-dir "$W" --model "$T/short.pdb" \
+    >"$T/drift_short.log" 2>&1 || true
+has "a short model is reported as a pairing artefact" "LENGTH:" \
+    "$T/drift_short.log"
 
 echo
 echo "-- $PASS passed, $FAIL failed"

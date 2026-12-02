@@ -74,3 +74,4 @@ make-inputs = "bash rosetta_gaps/bin/run_step.sh make_inputs python3 rosetta_gap
 check-insert = "bash rosetta_gaps/bin/run_step.sh check_insert python3 rosetta_gaps/bin/check_models.py --stage insert"
 check-ngk = "bash rosetta_gaps/bin/run_step.sh check_ngk python3 rosetta_gaps/bin/check_models.py --stage ngk"
 promote = "bash rosetta_gaps/bin/run_step.sh promote python3 rosetta_gaps/bin/promote.py"
+explain-drift = "bash rosetta_gaps/bin/run_step.sh explain_drift python3 rosetta_gaps/bin/explain_drift.py"
