@@ -10,9 +10,14 @@ Gaps planted (author numbering, offset = +100 from SEQRES index):
     106-108    3 residues  internal     -> eligible
     112-113    2 residues  internal     -> eligible
     120        1 residue   C-terminal   -> ineligible, no C-side anchor
+
+--unobserved overrides that set, so a test can plant gaps a chosen distance
+apart. Two internal gaps five observed residues apart leave, at --flank 2, a
+single fixed residue between their loop spans - the arrangement that let
+Remodel hinge 6CT9 apart.
 """
+import argparse
 import math
-import sys
 from pathlib import Path
 
 SEQ = "AGKLMSTVWYACDEFGHIKL"          # 20 residues, SEQRES index 1..20
@@ -28,7 +33,17 @@ DNA = "ATGC"                            # one short strand, chain B
 
 
 def main() -> None:
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "fixture.cif")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out", nargs="?", default="fixture.cif")
+    ap.add_argument("--unobserved",
+                    help="comma-separated SEQRES indices with no coordinates, "
+                         "replacing the planted set")
+    args = ap.parse_args()
+    out = Path(args.out)
+    global UNOBSERVED
+    if args.unobserved:
+        UNOBSERVED = {int(v) for v in args.unobserved.split(",")}
     L: list[str] = []
     L.append("data_FAKE")
     L.append("#")
