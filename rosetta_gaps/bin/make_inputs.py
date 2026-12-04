@@ -43,6 +43,10 @@ def die(msg: str) -> None:
     sys.exit(f"make_inputs: {msg}")
 
 
+def warn(msg: str) -> None:
+    print(f"make_inputs: WARNING: {msg}", file=sys.stderr)
+
+
 def one_letter(mon_id: str) -> str:
     info = gemmi.find_tabulated_residue(mon_id)
     code = info.one_letter_code if info else ""
@@ -221,9 +225,23 @@ def main() -> None:
                     help="keep ions and ligands, e.g. the zinc thumb "
                          "(default: keep)")
     ap.add_argument("--min-fixed", type=int, default=8,
-                    help="fewest residues that must lie outside every loop, so "
-                         "the drift check and the spread superposition have "
-                         "something to anchor on (default 8)")
+                    help="fewest residues IN TOTAL that must lie outside every "
+                         "loop, so the drift check and the spread "
+                         "superposition have something to anchor on "
+                         "(default 8). See --min-fixed-run for the check that "
+                         "matters structurally")
+    ap.add_argument("--min-fixed-run", type=int, default=4,
+                    help="shortest CONTIGUOUS run of fixed residues allowed "
+                         "(default 4). A run keeps its torsions, so it acts "
+                         "as a rigid lever of about 3.8 A per residue "
+                         "spacing; one residue is a single C-alpha and holds "
+                         "no orientation at all, which lets Remodel hinge the "
+                         "fold apart. 4 is a floor, not a calibrated value")
+    ap.add_argument("--merge-short-runs", action="store_true",
+                    help="instead of refusing a short run between two loops, "
+                         "merge them into one loop. This REBUILDS that run's "
+                         "observed residues rather than keeping their "
+                         "crystallographic conformation")
     ap.add_argument("--compare-gap", default="",
                     help="gap id (e.g. cgas_dna_monomer_A_300_302) to ALSO run "
                          "with KIC-with-fragments, for a method comparison")
@@ -391,7 +409,13 @@ def main() -> None:
         spans.sort(key=lambda d: d["lo"])
         merged: list[dict] = []
         for sp in spans:
-            if merged and sp["lo"] <= merged[-1]["hi"]:
+            # Overlapping spans are one loop. So, with --merge-short-runs, are
+            # spans separated by a fixed run too short to hold an orientation:
+            # see the run guard below for why.
+            touching = merged and sp["lo"] <= merged[-1]["hi"]
+            starved = (merged and args.merge_short_runs
+                       and sp["lo"] - merged[-1]["hi"] - 1 < args.min_fixed_run)
+            if touching or starved:
                 prev = merged[-1]
                 prev["hi"] = max(prev["hi"], sp["hi"])
                 prev["gap_ids"] += sp["gap_ids"]
@@ -411,6 +435,60 @@ def main() -> None:
                         "have no observed anchor.")
 
         covered = {i for sp in merged for i in range(sp["lo"], sp["hi"] + 1)}
+
+        # Contiguous runs of fixed residues, which is what actually holds the
+        # fold together. --min-fixed below counts the TOTAL, and a total says
+        # nothing about this: a chain can have hundreds of fixed residues and
+        # still be hinged apart by one short run between two loops.
+        #
+        # Why a run's length matters. Its torsions are kept, so the run is a
+        # rigid lever anchored by the loop on each side, and its length is
+        # what resists rotating everything downstream. A run of ONE residue is
+        # a single C-alpha: it pins a position and leaves the orientation
+        # completely free, so Remodel can close the loops by swinging the rest
+        # of the chain about that one atom. Observed on 6CT9, where full pose
+        # 137 was the only fixed residue between the 130-136 and 138-144
+        # loops: segments 145-203 and 211-361 came back displaced by 50 and 58
+        # Angstrom with every segment still internally rigid. Nothing
+        # downstream repairs that - loopmodel holds residues outside the loop
+        # fixed - and in AICG2+ the promoted structure defines the native
+        # state, so the distortion would never be penalised.
+        runs: list[list[int]] = []
+        for i in range(1, len(full) + 1):
+            if i in covered:
+                continue
+            if runs and i == runs[-1][-1] + 1:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        for k, run in enumerate(runs):
+            if len(run) >= args.min_fixed_run:
+                continue
+            terminal = k in (0, len(runs) - 1)
+            if terminal:
+                # A short run at a chain end has nothing downstream of it to
+                # swing, so it cannot hinge the fold. It will still drift and
+                # fail the drift check for its own residues, which is a
+                # confusing way to find out, so say so now.
+                warn(f"{sid}: full pose {run[0]}-{run[-1]} is a run of "
+                     f"{len(run)} fixed residue(s) at a chain end, below "
+                     f"--min-fixed-run {args.min_fixed_run}. It cannot hinge "
+                     "the fold, but it is too short to be held in place "
+                     "either, so expect it to drift and fail the drift "
+                     "check. Lower --flank to keep more of it fixed.")
+                continue
+            die(f"{sid}: full pose {run[0]}-{run[-1]} is a run of "
+                f"{len(run)} fixed residue(s) between two loops, below "
+                f"--min-fixed-run {args.min_fixed_run}. A run this short "
+                "cannot hold the orientation of what it connects, so Remodel "
+                "can close the loops by rotating the rest of the chain about "
+                "it, and stage 2 cannot undo that. Three ways out, and they "
+                "are NOT equivalent: lower --flank to keep more observed "
+                "residues fixed; pass --merge-short-runs to fold this run "
+                "into one longer loop, which rebuilds its observed residues "
+                "rather than keeping their crystallographic conformation; or "
+                "use a structure whose gaps are further apart.")
+
         outside = len(full) - len(covered)
         if outside < args.min_fixed:
             die(f"{sid}: only {outside} residue(s) would lie outside every "

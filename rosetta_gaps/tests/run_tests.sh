@@ -224,6 +224,43 @@ else
 fi
 
 echo
+echo "== make_inputs, short fixed run between two loops =="
+# Two internal gaps five observed residues apart. At --flank 2 their loop spans
+# leave ONE fixed residue between them, which is a single C-alpha: it pins a
+# position and holds no orientation, so Remodel can close the loops by swinging
+# the rest of the chain about it. That is what happened on 6CT9, where the
+# segments past the hinge came back 50 and 58 A out with each one still
+# internally rigid. --min-fixed counts the total and cannot see this.
+python3 "$HERE/make_fixture.py" "$T/hinge.cif" --unobserved 6,7,13,14 >/dev/null
+printf 'structure_id\tpdb_id\tchain\tcif_path\nhinge\tFAKE\tA\t%s\n' \
+    "$T/hinge.cif" > "$T/s_hinge.tsv"
+python3 "$RG/bin/find_gaps.py" --samplesheet "$T/s_hinge.tsv" \
+    --out "$T/gaps_hinge.tsv" >/dev/null
+is "both gaps eligible" \
+   "$(awk -F'\t' 'NR>1 && $15=="yes"' "$T/gaps_hinge.tsv" | wc -l | tr -d ' ')" 2
+dies python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps_hinge.tsv" \
+    --out-dir "$T/jobs_hinge" --rosetta-db /DB --loopmodel-bin loopmodel \
+    --remodel-bin remodel --min-fixed 6
+python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps_hinge.tsv" \
+    --out-dir "$T/jobs_hinge" --rosetta-db /DB --loopmodel-bin loopmodel \
+    --remodel-bin remodel --min-fixed 6 >"$T/hinge_refuse.log" 2>&1 || true
+has "refusal names the run and both ways out" "merge-short-runs" \
+    "$T/hinge_refuse.log"
+has "refusal says stage 2 cannot undo it" "stage 2 cannot undo" \
+    "$T/hinge_refuse.log"
+
+# --merge-short-runs folds the starved run into one loop. That REBUILDS its
+# observed residues, so it is opt-in rather than the default.
+python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps_hinge.tsv" \
+    --out-dir "$T/jobs_merged" --rosetta-db /DB --loopmodel-bin loopmodel \
+    --remodel-bin remodel --min-fixed 6 --merge-short-runs \
+    >"$T/hinge_merge.log" 2>&1
+is "merging leaves one loop, not two" \
+   "$(grep -c '^LOOP ' "$T/jobs_merged/hinge/loops/all.loop")" 1
+is "and it spans both gaps" \
+   "$(awk '{print $2"-"$3}' "$T/jobs_merged/hinge/loops/all.loop")" "4-16"
+
+echo
 echo "== explain_drift, the three shapes of a fixed-set failure =="
 # check_models reports one RMSD; this localises it. A hinge (segments rigid,
 # rearranged) and a rebuilt scaffold (segments distorted) need opposite fixes,

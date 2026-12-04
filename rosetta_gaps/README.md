@@ -216,6 +216,8 @@ a strict-threshold problem.
 | Remodel trajectories | 10 | `--num-trajectory` (Rosetta's own default) |
 | Remodel models kept | 5 | `--save-top` |
 | flank each side of a rebuilt span | 2 | `--flank` |
+| shortest contiguous run of fixed residues | 4 | `--min-fixed-run` |
+| two loops separated by a shorter run | refuse | `--merge-short-runs` |
 | longest run to attempt | 12 residues | `--max-len` (on `find_gaps.py`) |
 | method | NGK | `--compare-gap <id>` also runs KIC-with-fragments on one loop |
 
@@ -223,6 +225,32 @@ DNA is kept by default because a loop at a DNA interface modelled with the DNA
 removed is built in the wrong state — the same reason an apo donor was ruled
 out for the KRKR loop in the gap-closing plan. For a structure with no DNA the
 flag does nothing.
+
+### Gaps that sit close together
+
+Each run of fixed residues keeps its torsions, so it behaves as a rigid lever
+anchored by the loop on either side, about 3.8 Å of reach per residue. One
+residue is a single C-alpha: it pins a position and holds no orientation at
+all, so Remodel can satisfy closure by rotating everything downstream about
+that one atom. On 6CT9, gaps at auth 292-294 and 300-302 are five observed
+residues apart, so at `--flank 2` exactly one fixed residue was left between
+their loop spans; the model came back closed, correctly sequenced, and with
+segments 145-203 and 211-361 displaced by 50 and 58 Å, each still internally
+rigid. `--min-fixed` did not see it, because 332 residues were fixed in total.
+
+`--min-fixed-run` now refuses that arrangement, and the choice of what to do
+instead is a scientific one, not a setting to raise:
+
+- **lower `--flank`** — keeps the observed residues between the gaps fixed, at
+  the cost of less closure freedom on *every* loop, since `--flank` is global.
+  Five observed residues give a run of 3 at `--flank 1`.
+- **`--merge-short-runs`** — folds the starved run into one longer loop, so the
+  anchors sit in long rigid segments. This rebuilds that run's observed
+  residues rather than keeping their crystallographic conformation, which is
+  why it is opt-in.
+- **use a different structure** — if the two gaps bracket the region the
+  result depends on, a rebuilt interface is a modelling assumption wearing the
+  clothes of a crystal structure.
 
 Two things this does **not** attempt: terminal runs, because KIC holds a loop's
 end C-alphas fixed and a terminal run has no anchor on one side; and runs longer
