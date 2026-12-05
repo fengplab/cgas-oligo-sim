@@ -112,7 +112,9 @@ bash rosetta_gaps/bin/run_step.sh find_gaps \
     --out rosetta_gaps/work/gaps.tsv
 
 # 2. Generate the job tree. --rosetta-db and the binary names come from step 0.
-#                                                   [cluster, login node]
+#    Add --clean when regenerating over a tree a Rosetta stage has already
+#    run in: without it this step refuses, because the old models outlive
+#    the blueprint they were built against.        [cluster, login node]
 bash rosetta_gaps/bin/run_step.sh make_inputs \
   python3 rosetta_gaps/bin/make_inputs.py \
     --gaps rosetta_gaps/work/gaps.tsv \
@@ -218,6 +220,7 @@ a strict-threshold problem.
 | flank each side of a rebuilt span | 2 | `--flank` |
 | shortest contiguous run of fixed residues | 4 | `--min-fixed-run` |
 | two loops separated by a shorter run | refuse | `--merge-short-runs` |
+| regenerating over a previous run's output | refuse | `--clean` |
 | longest run to attempt | 12 residues | `--max-len` (on `find_gaps.py`) |
 | method | NGK | `--compare-gap <id>` also runs KIC-with-fragments on one loop |
 
@@ -225,6 +228,17 @@ DNA is kept by default because a loop at a DNA interface modelled with the DNA
 removed is built in the wrong state — the same reason an apo donor was ruled
 out for the KRKR loop in the gap-closing plan. For a structure with no DNA the
 flag does nothing.
+
+### Regenerating a tree
+
+`make_inputs.py` rewrites the inputs but has no reason to touch the outputs,
+so a model from the previous blueprint survives in place. `check_models.py`
+globs `[0-9]*.pdb`, so that model is then graded against the new numbering: on
+6CT9 this reproduced an 18.78 Å drift failure and two centroid shifts digit
+for digit after `--merge-short-runs` had in fact taken effect, because the
+model was never rebuilt. Stage 2 reading a stale `insert_selected.pdb` is
+worse, since nothing signals it. The step now refuses unless `--clean` is
+given, and names what it would remove.
 
 ### Gaps that sit close together
 
