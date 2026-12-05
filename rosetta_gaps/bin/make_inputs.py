@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -45,6 +46,53 @@ def die(msg: str) -> None:
 
 def warn(msg: str) -> None:
     print(f"make_inputs: WARNING: {msg}", file=sys.stderr)
+
+
+# Files and directories a previous run of either Rosetta stage leaves behind in
+# a structure's work directory. Regenerating the inputs does not touch them, so
+# without the check below they outlive the blueprint they were built against.
+STAGE_OUTPUTS = ("insert_selected.pdb", "insert_report.tsv", "remodel.sc",
+                 "ngk_report.tsv", "spread_report.tsv")
+STAGE_DIRS = ("runs", "models")
+
+
+def stale_outputs(work: Path) -> list[Path]:
+    """Everything in `work` that a Rosetta stage wrote."""
+    found = sorted(work.glob("[0-9]*.pdb"))
+    found += [work / n for n in STAGE_OUTPUTS if (work / n).exists()]
+    found += [work / n for n in STAGE_DIRS if (work / n).is_dir()]
+    return found
+
+
+def clear_stale(work: Path, sid: str, clean: bool) -> None:
+    """Refuse to regenerate inputs over another run's outputs, or clear them.
+
+    The hazard is silent rather than noisy. check_models.py globs
+    [0-9]*.pdb, so a model built from the previous blueprint gets graded
+    against the new numbering: on 6CT9 that reproduced an 18.78 A drift
+    failure digit for digit after a change that had in fact taken effect,
+    because the model itself was never rebuilt. Worse, stage 2 reads
+    insert_selected.pdb, so a stale one feeds the old structure into
+    loopmodel with nothing anywhere to signal it.
+    """
+    stale = stale_outputs(work)
+    if not stale:
+        return
+    names = ", ".join(p.name for p in stale)
+    if not clean:
+        die(f"{sid}: {work} already holds output from a previous run "
+            f"({names}). Regenerating the inputs leaves it in place, "
+            "check_models.py would then grade that model against the new "
+            "numbering, and stage 2 would read a stale "
+            "insert_selected.pdb. Pass --clean to remove them, or remove "
+            "them yourself:\n"
+            f"    rm -rf {' '.join(str(p) for p in stale)}")
+    for path in stale:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    print(f"{sid}: cleared {len(stale)} stale output(s): {names}")
 
 
 def one_letter(mon_id: str) -> str:
@@ -242,6 +290,12 @@ def main() -> None:
                          "merge them into one loop. This REBUILDS that run's "
                          "observed residues rather than keeping their "
                          "crystallographic conformation")
+    ap.add_argument("--clean", action="store_true",
+                    help="remove output a previous Rosetta stage left in each "
+                         "work directory. Without this, regenerating inputs "
+                         "over an existing tree is refused, because the old "
+                         "models outlive the blueprint they were built "
+                         "against")
     ap.add_argument("--compare-gap", default="",
                     help="gap id (e.g. cgas_dna_monomer_A_300_302) to ALSO run "
                          "with KIC-with-fragments, for a method comparison")
@@ -267,6 +321,8 @@ def main() -> None:
     for (sid, chain, cif), grp in gaps.groupby(
             ["structure_id", "chain", "cif_path"], sort=True):
         work = out_root / sid
+        if work.exists():
+            clear_stale(work, sid, args.clean)
         (work / "loops").mkdir(parents=True, exist_ok=True)
 
         st = load_structure(cif)

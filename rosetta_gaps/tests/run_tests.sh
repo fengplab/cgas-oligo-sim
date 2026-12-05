@@ -289,5 +289,38 @@ has "a short model is reported as a pairing artefact" "LENGTH:" \
     "$T/drift_short.log"
 
 echo
+echo "== make_inputs refuses to regenerate over a previous run's output =="
+# The failure this prevents is silent. check_models.py globs [0-9]*.pdb, so a
+# model built from the previous blueprint is graded against the new numbering
+# and reports a drift failure identical to the one the change was meant to fix
+# - on 6CT9 it reproduced 18.78 A and two centroid shifts to the digit, after a
+# change that had in fact taken effect. Stage 2 reading a stale
+# insert_selected.pdb is worse: nothing signals it at all.
+ls "${W:?}"/1.pdb >/dev/null 2>&1 || python3 "$HERE/make_fake_models.py" \
+    --work-dir "$W" --mode insert -n 1 >/dev/null
+dies python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps.tsv" \
+    --out-dir "$T/jobs" --rosetta-db /DB --loopmodel-bin loopmodel \
+    --remodel-bin remodel --min-fixed 6
+python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps.tsv" --out-dir "$T/jobs" \
+    --rosetta-db /DB --loopmodel-bin loopmodel --remodel-bin remodel \
+    --min-fixed 6 >"$T/stale_refuse.log" 2>&1 || true
+has "refusal names the stale model" "1.pdb" "$T/stale_refuse.log"
+has "refusal warns about stage 2's input" "insert_selected.pdb" \
+    "$T/stale_refuse.log"
+has "refusal gives the removal command" "rm -rf" "$T/stale_refuse.log"
+
+python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps.tsv" --out-dir "$T/jobs" \
+    --rosetta-db /DB --loopmodel-bin loopmodel --remodel-bin remodel \
+    --min-fixed 6 --clean >"$T/stale_clean.log" 2>&1
+has "--clean reports what it removed" "cleared" "$T/stale_clean.log"
+is "and no model survives it" \
+   "$(ls "${W:?}"/[0-9]*.pdb 2>/dev/null | wc -l | tr -d ' ')" 0
+# A regenerated tree is clean, so a second run has nothing to refuse.
+python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps.tsv" --out-dir "$T/jobs" \
+    --rosetta-db /DB --loopmodel-bin loopmodel --remodel-bin remodel \
+    --min-fixed 6 >"$T/stale_again.log" 2>&1
+ok "a freshly generated tree is not refused"
+
+echo
 echo "-- $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
