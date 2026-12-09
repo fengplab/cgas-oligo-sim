@@ -204,28 +204,35 @@ def build_input_pdb(st: gemmi.Structure, prot_chain: str, keep_nucleic: bool,
     return out, rows, extra
 
 
-def blueprint_lines(rows: list[dict], gaps: list[dict]) -> list[str]:
+def blueprint_lines(full: list[dict], gaps: list[dict],
+                    spans: list[dict]) -> list[str]:
     """Whole-chain blueprint with every gap inserted.
 
-    Fixed residues are '<n> <aa> .'. Flanks are made mobile ('L' with their own
-    identity) because the loop cannot close otherwise. Inserted residues are
-    '0 x L PIKAA <aa>' - residue number 0 marks an insertion, and the second
-    column is only read for extensions or with -remodel:use_blueprint_sequence.
+    Fixed residues are '<n> <aa> .'. Residues inside a loop span are made
+    mobile ('L' with their own identity) because the loop cannot close
+    otherwise. Inserted residues are '0 x L PIKAA <aa>' - residue number 0
+    marks an insertion, and the second column is only read for extensions or
+    with -remodel:use_blueprint_sequence.
+
+    Mobility comes from `spans`, the MERGED loop definitions, not from each
+    gap's own flanks. Those differ exactly when two gaps are close enough to
+    merge, and the blueprint is what stage 1 reads: with per-gap flanks, the
+    residues between two merged gaps stay '.', so Remodel sees two loops with
+    a one-residue fixed anchor between them and can close them by rotating
+    the rest of the chain about that single C-alpha. On 6CT9 that produced a
+    model whose segments 145-203 and 211-361 were 50 and 58 A out of place
+    while --merge-short-runs appeared to have taken effect, because the loop
+    file and provenance.json were merged and only the blueprint was not.
     """
-    by_pose = {r["input_pose"]: r for r in rows}
-    # pose index after which each gap's residues are inserted, and the flank
-    # poses that must be mobile
+    by_pose = {r["input_pose"]: r for r in full if r["modelled"] == 0}
+    full_of = {r["input_pose"]: r["full_pose"]
+               for r in full if r["modelled"] == 0}
+    covered = {i for sp in spans for i in range(sp["lo"], sp["hi"] + 1)}
+    mobile = {p for p, f in full_of.items() if f in covered}
+    # pose index after which each gap's residues are inserted
     inserts: dict[int, list[str]] = {}
-    mobile: set[int] = set()
     for g in gaps:
-        after = g["flank_n_pose"]
-        inserts.setdefault(after, []).extend(list(g["missing_seq"]))
-        for p in range(after - g["flank"] + 1, after + 1):
-            if p in by_pose:
-                mobile.add(p)
-        for p in range(g["flank_c_pose"], g["flank_c_pose"] + g["flank"]):
-            if p in by_pose:
-                mobile.add(p)
+        inserts.setdefault(g["flank_n_pose"], []).extend(list(g["missing_seq"]))
 
     lines: list[str] = []
     for pose in sorted(by_pose):
@@ -406,48 +413,6 @@ def main() -> None:
         full_seq = "".join(r["aa"] for r in full)
         (work / "expected_sequence.txt").write_text(full_seq + "\n")
 
-        bp = blueprint_lines(rows, glist)
-        # The blueprint must not end with an empty line.
-        (work / "insert.blueprint").write_text("\n".join(bp) + "\n")
-
-        (work / "flags.remodel").write_text("\n".join([
-            f"-database {args.rosetta_db}",
-            "-in:file:s input.pdb",
-            f"-remodel:blueprint insert.blueprint",
-            f"-run:chain {chain}",
-            f"-remodel:num_trajectory {args.num_trajectory}",
-            f"-remodel:save_top {args.save_top}",
-            # "Only do fragment insertion" - Rosetta's own description. This
-            # skips design_refine, which is where a 35-hour run spent its time
-            # and then reported
-            #   design_refine: final chainbreak = 0.104068 at 93
-            #   DESIGN REFINE FAILED TO CLOSE STRUCTURE!!
-            #   Remodel poses remaining from original run: 0
-            # It missed by 0.034 A against the 0.07 A default
-            # -remodel:RemodelLoopMover:max_linear_chainbreak, after a single
-            # allowed_closure_attempts.
-            #
-            # Chasing that closure is work whose entire product is discarded:
-            # every loop in loops/all.loop carries the extend flag, which
-            # randomises the span with idealised geometry before KIC samples
-            # it. Stage 1 only has to put the residues in the pose with
-            # coordinates. check_models.py --stage insert therefore tolerates a
-            # break INSIDE a loop span and still refuses one outside it.
-            "-remodel:quick_and_dirty true",
-            "-out:file:scorefile remodel.sc",
-            # -ex1/-ex2/-extrachi_cutoff 0 are packing options. With fragment
-            # insertion only there is no design or repack for them to affect,
-            # and they are what built "7758 rotamers at 100 positions" in the
-            # run above. -remodel:design:no_design is NOT the alternative: it
-            # skips design but, per the options list, "will only output
-            # centroid level structures", and stage 2 runs loopmodel with
-            # -in:file:fullatom.
-            "-overwrite",
-            "",
-        ]))
-
-        n_tasks = max(1, -(-args.nstruct // args.chunk))
-
         # Flanked spans, then MERGED where they touch. Two gaps three residues
         # apart have overlapping flanked spans, and overlapping LOOP lines are
         # not two loops - they are one. Merging also removes the alternative,
@@ -554,6 +519,48 @@ def main() -> None:
                 "chain where it was, and the superposition that makes the "
                 "ensemble spread a conformational difference rather than a "
                 "change of coordinate frame. Lower --flank.")
+
+        bp = blueprint_lines(full, glist, merged)
+        # The blueprint must not end with an empty line.
+        (work / "insert.blueprint").write_text("\n".join(bp) + "\n")
+
+        (work / "flags.remodel").write_text("\n".join([
+            f"-database {args.rosetta_db}",
+            "-in:file:s input.pdb",
+            f"-remodel:blueprint insert.blueprint",
+            f"-run:chain {chain}",
+            f"-remodel:num_trajectory {args.num_trajectory}",
+            f"-remodel:save_top {args.save_top}",
+            # "Only do fragment insertion" - Rosetta's own description. This
+            # skips design_refine, which is where a 35-hour run spent its time
+            # and then reported
+            #   design_refine: final chainbreak = 0.104068 at 93
+            #   DESIGN REFINE FAILED TO CLOSE STRUCTURE!!
+            #   Remodel poses remaining from original run: 0
+            # It missed by 0.034 A against the 0.07 A default
+            # -remodel:RemodelLoopMover:max_linear_chainbreak, after a single
+            # allowed_closure_attempts.
+            #
+            # Chasing that closure is work whose entire product is discarded:
+            # every loop in loops/all.loop carries the extend flag, which
+            # randomises the span with idealised geometry before KIC samples
+            # it. Stage 1 only has to put the residues in the pose with
+            # coordinates. check_models.py --stage insert therefore tolerates a
+            # break INSIDE a loop span and still refuses one outside it.
+            "-remodel:quick_and_dirty true",
+            "-out:file:scorefile remodel.sc",
+            # -ex1/-ex2/-extrachi_cutoff 0 are packing options. With fragment
+            # insertion only there is no design or repack for them to affect,
+            # and they are what built "7758 rotamers at 100 positions" in the
+            # run above. -remodel:design:no_design is NOT the alternative: it
+            # skips design but, per the options list, "will only output
+            # centroid level structures", and stage 2 runs loopmodel with
+            # -in:file:fullatom.
+            "-overwrite",
+            "",
+        ]))
+
+        n_tasks = max(1, -(-args.nstruct // args.chunk))
 
         # One loop file for the whole chain: every loop is sampled in the same
         # run, so one output structure carries every rebuilt gap.

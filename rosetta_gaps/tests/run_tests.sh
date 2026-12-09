@@ -88,6 +88,15 @@ is "5 residues marked modelled" \
 is "expected sequence" "$(cat "$W/expected_sequence.txt")" "GKLMSTVWYACDEFGHIK"
 is "5 insertion lines in the blueprint" \
    "$(grep -c '^0 x ' "$W/insert.blueprint")" 5
+# Stage 1 reads insert.blueprint, stage 2 reads loops/all.loop. They must
+# describe the same rebuilt region: a residue mobile in one and fixed in the
+# other means the two stages disagree about what is being rebuilt.
+if python3 "$HERE/check_blueprint_spans.py" --work-dir "$W" \
+        >"$T/bp_default.log" 2>&1; then
+    ok "blueprint and loop spans agree"
+else
+    bad "blueprint and loop spans disagree"; cat "$T/bp_default.log"
+fi
 is "blueprint covers every observed residue" \
    "$(grep -vc '^0 x ' "$W/insert.blueprint")" 13
 # The fixture's two gaps are close enough that their flanked spans overlap, so
@@ -259,6 +268,41 @@ is "merging leaves one loop, not two" \
    "$(grep -c '^LOOP ' "$T/jobs_merged/hinge/loops/all.loop")" 1
 is "and it spans both gaps" \
    "$(awk '{print $2"-"$3}' "$T/jobs_merged/hinge/loops/all.loop")" "4-16"
+
+# The bug this guards: --merge-short-runs merged the loop file and
+# provenance.json but NOT the blueprint, which is what stage 1 actually reads.
+# Remodel therefore still saw two loops with one fixed residue between them and
+# closed them by rotating the rest of the chain about that single C-alpha. The
+# loop-file assertions above all passed while this was broken, so they are not
+# enough on their own.
+if python3 "$HERE/check_blueprint_spans.py" \
+        --work-dir "$T/jobs_merged/hinge" >"$T/bp_merged.log" 2>&1; then
+    ok "merging reaches the blueprint, not just the loop file"
+else
+    bad "merged blueprint still disagrees with the loop spans"
+    cat "$T/bp_merged.log"
+fi
+is "the residue between the gaps is mobile once merged" \
+   "$(awk '$1==8 {print $3}' "$T/jobs_merged/hinge/insert.blueprint")" "L"
+
+# Without merging, --min-fixed-run 1 permits the short run. Two loops and a
+# fixed residue between them is then self-consistent, so the invariant must
+# hold in that configuration too.
+python3 "$RG/bin/make_inputs.py" --gaps "$T/gaps_hinge.tsv" \
+    --out-dir "$T/jobs_unmerged" --rosetta-db /DB --loopmodel-bin loopmodel \
+    --remodel-bin remodel --min-fixed 6 --min-fixed-run 1 \
+    >"$T/hinge_unmerged.log" 2>&1
+is "two loops without merging" \
+   "$(grep -c '^LOOP ' "$T/jobs_unmerged/hinge/loops/all.loop")" 2
+is "and that residue stays fixed" \
+   "$(awk '$1==8 {print $3}' "$T/jobs_unmerged/hinge/insert.blueprint")" "."
+if python3 "$HERE/check_blueprint_spans.py" \
+        --work-dir "$T/jobs_unmerged/hinge" >"$T/bp_unmerged.log" 2>&1; then
+    ok "unmerged blueprint and loop spans agree"
+else
+    bad "unmerged blueprint disagrees with the loop spans"
+    cat "$T/bp_unmerged.log"
+fi
 
 echo
 echo "== explain_drift, the three shapes of a fixed-set failure =="

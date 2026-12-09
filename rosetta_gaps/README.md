@@ -262,6 +262,14 @@ instead is a scientific one, not a setting to raise:
   anchors sit in long rigid segments. This rebuilds that run's observed
   residues rather than keeping their crystallographic conformation, which is
   why it is opt-in.
+
+Two files describe the rebuilt region and the two stages read different ones:
+stage 1 reads `insert.blueprint`, stage 2 reads `loops/all.loop`. They must
+agree, so `tests/check_blueprint_spans.py` asserts that a residue is mobile in
+the blueprint exactly when it lies inside a loop span. They disagreed once:
+`--merge-short-runs` merged the loop file and `provenance.json` but not the
+blueprint, so Remodel still saw two loops with one fixed residue between them
+and hinged the fold about it, while every loop-file assertion passed.
 - **use a different structure** — if the two gaps bracket the region the
   result depends on, a rebuilt interface is a modelling assumption wearing the
   clothes of a crystal structure.
