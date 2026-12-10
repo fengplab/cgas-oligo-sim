@@ -25,6 +25,15 @@ C-alpha coarse-grained model that is immaterial, but it is not the crystal.
 Promotion is deliberately a separate command. One model becomes the native
 state of the AICG2+ reference and nothing downstream can penalise it, so the
 choice stays an explicit act with the spread report in front of you.
+
+Alongside the mmCIF this writes <out>.flexible.tsv: every rebuilt loop span in
+AUTHOR numbering, with the spread verdict for its gaps and, when --force
+overrode an undetermined gap, the reason given. Author numbering is the only
+numbering that survives prepare_structures.py; full-pose and bead indices are
+both re-derived downstream from the file actually used. The sidecar is a
+record, not a switch: a span becomes flexible in the CG model only when its
+range is written into the flexible_auth column of structures.tsv, and
+prepare_structures.py refuses a value that disagrees with this file.
 """
 from __future__ import annotations
 
@@ -51,6 +60,37 @@ def read_model(path: Path) -> gemmi.Structure:
     return st
 
 
+def flexible_spans(prov: dict, numbering: pd.DataFrame) -> list[dict]:
+    """Each loop span of provenance.json, in author numbering.
+
+    A span is written downstream as a single author range "a-b", which only
+    means the right residues if author numbering is contiguous across it and
+    carries no insertion codes. Refuse rather than write a range that would
+    include or skip residues.
+    """
+    by_full = {int(r.full_pose): r for r in numbering.itertuples(index=False)}
+    spans = []
+    for lp in prov.get("loops", []):
+        lo, hi = int(lp["lo"]), int(lp["hi"])
+        rows = [by_full.get(i) for i in range(lo, hi + 1)]
+        if any(r is None for r in rows):
+            die(f"loop span {lo}-{hi} reaches outside numbering.tsv")
+        if any(r.ins_code for r in rows):
+            die(f"loop span {lo}-{hi} contains an insertion code; it cannot "
+                "be written as one author range")
+        auth = [int(r.auth_seq) for r in rows]
+        if auth != list(range(auth[0], auth[0] + len(auth))):
+            die(f"loop span {lo}-{hi} is not contiguous in author numbering "
+                f"({auth[0]}..{auth[-1]} over {len(auth)} residues); a range "
+                "would include or skip residues")
+        spans.append({"full_lo": lo, "full_hi": hi,
+                      "auth_lo": auth[0], "auth_hi": auth[-1],
+                      "n_residues": len(auth),
+                      "n_modelled": sum(1 for r in rows if r.modelled == "1"),
+                      "gap_ids": list(lp.get("gap_ids", []))})
+    return spans
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -62,7 +102,15 @@ def main() -> None:
     ap.add_argument("--force", action="store_true",
                     help="write even though the spread report calls a rebuilt "
                          "gap undetermined")
+    ap.add_argument("--force-reason", default="",
+                    help="why an undetermined gap is being promoted anyway. "
+                         "Required whenever --force overrides one, and "
+                         "recorded in <out>.flexible.tsv, so the decision "
+                         "travels with the file rather than staying in a "
+                         "terminal")
     args = ap.parse_args()
+    if args.force_reason and not args.force:
+        die("--force-reason given without --force")
 
     work = Path(args.work_dir)
     prov = json.loads((work / "provenance.json").read_text())
@@ -102,15 +150,31 @@ def main() -> None:
         die(f"no {report}. Run check_models.py --stage ngk before promoting.")
 
     spread = work / "spread_report.tsv"
+    verdict_of: dict[str, str] = {}
+    forced = False
     if spread.exists():
         sp = pd.read_csv(spread, sep="\t", dtype=str).fillna("")
+        verdict_of = dict(zip(sp["gap_id"], sp["verdict"]))
         undetermined = sp[sp["verdict"].str.contains("NOT determined")]
         if len(undetermined) and not args.force:
             print(undetermined.to_string(index=False), file=sys.stderr)
             die("the gap(s) above are not determined by the data: the top "
                 "models disagree, so promoting one asserts a conformation the "
                 "structure does not support. Decide deliberately and pass "
-                "--force, and record it as a limitation.")
+                "--force with --force-reason, and record it as a limitation.")
+        if len(undetermined):
+            if not args.force_reason.strip():
+                die("--force overrides undetermined gap(s) "
+                    f"({', '.join(undetermined['gap_id'])}) but no "
+                    "--force-reason was given. Say why, e.g. 'loops declared "
+                    "flexible in AICG2+ via flexible_auth'; it is recorded "
+                    "with the file.")
+            forced = True
+    else:
+        print("warning: no spread_report.tsv; the sidecar records no "
+              "verdicts", file=sys.stderr)
+
+    spans = flexible_spans(prov, numbering)
 
     model = read_model(Path(args.model))
     src_doc = gemmi.cif.read(prov["source_cif"])
@@ -207,11 +271,45 @@ def main() -> None:
             print(f"note: {out.name} carries no {cat} - the source file had "
                   f"none either, so {why} has nothing to use.")
 
+    # The sidecar is written only after the mmCIF has been re-read, and via a
+    # temporary name, so a half-written record never sits beside a good file.
+    side = Path(str(out) + ".flexible.tsv")
+    side_rows = [{
+        "structure_id": prov["structure_id"],
+        "chain": chain_name,
+        "auth_start": sp_["auth_lo"],
+        "auth_end": sp_["auth_hi"],
+        "full_pose_start": sp_["full_lo"],
+        "full_pose_end": sp_["full_hi"],
+        "n_residues": sp_["n_residues"],
+        "n_modelled": sp_["n_modelled"],
+        "gap_ids": ",".join(sp_["gap_ids"]),
+        "verdicts": ",".join(verdict_of.get(g, "no spread report")
+                             for g in sp_["gap_ids"]),
+        "forced": "yes" if forced else "no",
+        "reason": args.force_reason.strip(),
+        "model": Path(args.model).name,
+    } for sp_ in spans]
+    tmp = side.with_name(side.name + ".tmp")
+    pd.DataFrame(side_rows, columns=[
+        "structure_id", "chain", "auth_start", "auth_end", "full_pose_start",
+        "full_pose_end", "n_residues", "n_modelled", "gap_ids", "verdicts",
+        "forced", "reason", "model"]).to_csv(tmp, sep="\t", index=False)
+    tmp.replace(side)
+    flexible_auth = ",".join(f"{r['auth_start']}-{r['auth_end']}"
+                             for r in side_rows)
+
     print(f"\npromoted {Path(args.model).name} -> {out}")
-    print("structures.tsv line (check revert and assembly against the row you "
-          "are replacing):")
+    print(f"rebuilt spans  -> {side}")
+    for r in side_rows:
+        print(f"  auth {r['auth_start']}-{r['auth_end']}  "
+              f"({r['n_residues']} residues, {r['n_modelled']} built)  "
+              f"{r['verdicts']}")
+    print("\nstructures.tsv line (check revert and assembly against the row you "
+          "are replacing). The last column, flexible_auth, declares the rebuilt "
+          "spans flexible in AICG2+; leave it empty to keep them structured:")
     print(f"\n{prov['structure_id']}\t{prov.get('pdb_id','')}\t{chain_name}\t"
-          f"{out}\tauto\t")
+          f"{out}\tauto\t\t{flexible_auth}")
     print("\nThe WT reversion has NOT been applied: run prepare_structures.py "
           "on this file as usual. That order is deliberate - reverting before "
           "the repair would leave any substitution the rebuild introduced "

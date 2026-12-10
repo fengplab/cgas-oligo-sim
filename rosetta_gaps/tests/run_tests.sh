@@ -206,6 +206,40 @@ has "scheme updated" "marked 5 residue(s) observed" "$T/promote.log"
 dies python3 "$RG/bin/promote.py" --work-dir "$W" \
     --model "$W/models/does_not_exist.pdb" --out "$T/out/nope.cif"
 
+# The rebuilt spans travel with the file, in AUTHOR numbering: the only
+# numbering prepare_structures.py preserves. The fixture's one merged loop is
+# full pose 3-14; full pose 1 is auth 102 (101 is an unobserved N-terminal
+# residue) and the chain is contiguous once repaired, so 3-14 is auth 104-115.
+SIDE="$T/out/fake.repaired.cif.flexible.tsv"
+is "sidecar written beside the promoted file" "$( [ -s "$SIDE" ] && echo yes)" yes
+is "one span row for the one merged loop" "$(( $(wc -l < "$SIDE") - 1 ))" 1
+is "span in author numbering" \
+   "$(awk -F'\t' 'NR==2 {print $3"-"$4}' "$SIDE")" "104-115"
+is "both gaps of the merged loop named" \
+   "$(awk -F'\t' 'NR==2 {print $9}' "$SIDE")" \
+   "fake_all_A_106_108,fake_all_A_112_113"
+has "structures.tsv line carries flexible_auth" "auto		104-115" \
+    "$T/promote.log"
+
+# An undetermined gap needs --force AND a reason, and the reason is recorded.
+cp "$W/spread_report.tsv" "$T/spread.bak"
+awk -F'\t' 'BEGIN{OFS="\t"} NR==1 {for(i=1;i<=NF;i++) if($i=="verdict") v=i}
+     NR>1 {$v="NOT determined by the data"} {print}' "$T/spread.bak" \
+    > "$W/spread_report.tsv"
+dies python3 "$RG/bin/promote.py" --work-dir "$W" \
+    --model "$W/models/ngk_0006.pdb" --out "$T/out/forced.cif"
+dies python3 "$RG/bin/promote.py" --work-dir "$W" \
+    --model "$W/models/ngk_0006.pdb" --out "$T/out/forced.cif" --force
+python3 "$RG/bin/promote.py" --work-dir "$W" --model "$W/models/ngk_0006.pdb" \
+    --out "$T/out/forced.cif" --force \
+    --force-reason "loops declared flexible in AICG2+" > "$T/forced.log" 2>&1
+is "forced promotion recorded as forced" \
+   "$(awk -F'\t' 'NR==2 {print $11}' "$T/out/forced.cif.flexible.tsv")" yes
+is "and its reason recorded" \
+   "$(awk -F'\t' 'NR==2 {print $12}' "$T/out/forced.cif.flexible.tsv")" \
+   "loops declared flexible in AICG2+"
+cp "$T/spread.bak" "$W/spread_report.tsv"
+
 printf 'structure_id\tpdb_id\tchain\tcif_path\trepaired\tFAKE\tA\t%s\n' \
     "$T/out/fake.repaired.cif" >/dev/null
 printf 'structure_id\tpdb_id\tchain\tcif_path\nrepaired\tFAKE\tA\t%s\n' \
