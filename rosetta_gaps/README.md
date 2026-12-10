@@ -152,7 +152,10 @@ bash rosetta_gaps/bin/run_step.sh check_ngk \
   python3 rosetta_gaps/bin/check_models.py \
     --work-dir rosetta_gaps/work/<structure_id> --stage ngk
 
-# 7. Promote ONE model. Lands where structures.tsv can point at it.
+# 7. Promote ONE model. Lands where structures.tsv can point at it, with
+#    <out>.flexible.tsv beside it: every rebuilt span in author numbering.
+#    If spread_report.tsv calls any gap undetermined, --force needs a
+#    --force-reason, which is recorded in that file.
 #                                                   [cluster, login node]
 bash rosetta_gaps/bin/run_step.sh promote \
   python3 rosetta_gaps/bin/promote.py \
@@ -160,6 +163,18 @@ bash rosetta_gaps/bin/run_step.sh promote \
     --model rosetta_gaps/work/<structure_id>/runs/<task>/<model>.pdb.gz \
     --out data/structures/<structure_id>.repaired.cif
 ```
+
+### Undetermined loops: flexible rather than promoted as-is
+
+When the spread report calls a rebuilt gap undetermined, the top models
+disagree and none of their conformations is supported by the data. Promoting
+one as-is makes that conformation the AICG2+ native state. The alternative used
+for 6CT9 is to keep the repaired chain for its sequence and starting
+coordinates, and declare the rebuilt spans flexible: `promote.py` prints a
+`flexible_auth` value (for example `253-260,290-304,364-370`) for the
+`structures.tsv` row, and the CG build then drops native contacts and
+structure-based angle and dihedral terms for those residues. See the main
+README for what that changes in the force field.
 
 Then put the printed line into `config/structures.tsv` in place of the row it
 replaces, and run the pipeline as usual. **The WT reversion is not applied
