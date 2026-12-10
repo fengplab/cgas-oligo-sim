@@ -44,8 +44,8 @@ From: ghcr.io/prefix-dev/pixi:0.85.0
     set -euo pipefail
 
     # Commit that last changed pixi.toml / pixi.lock, and their checksums.
-    PTM_PIXI_COMMIT=286873fe5b66c2b73d5ef5186f3fdd67e8185c83
-    PTM_PIXI_TOML_SHA256=7e9bd4c0d4f84b9e2813da6533ae0116efe6eb917715712c1731ac66907c6e36
+    PTM_PIXI_COMMIT=e996d111a747cd70252adaf4dccce5648ce1f1e1
+    PTM_PIXI_TOML_SHA256=dc3515d84cf72cff563a22b746967c618faf53514a037d60bbde73fe97531cb4
     PTM_PIXI_LOCK_SHA256=630fa54e88491a4996a3a7ec7ab2f9f52f65b86b37dcee62e60d6783235b6d2f
     CGAS_RAW_BASE="https://raw.githubusercontent.com/fengplab/cgas-oligo-sim/${PTM_PIXI_COMMIT}"
 
