@@ -275,4 +275,34 @@ python3 bin/build_index.py --sites tests/out/sites.tsv \
     --run-params '{"null_percentile":90,"dwell_min":0.05,"replicate_min":"unset","rmsd_cutoff":3.5,"seed":20261120}'
 
 echo
+echo "--- check_flexible_itp: a flexible selection must be visible in the .itp ---"
+# GENESIS_SETUP declares rebuilt loops AICG2p_IDR_local/_nonlocal. If the TOML
+# were ignored or named the wrong beads, aa_2_cg.jl would still write a clean
+# .itp with the loops pinned. The checker reads the output, so each way of not
+# taking effect must fail and the real thing must pass.
+python3 tests/make_flexible_itp_fixture.py tests/out/flex
+python3 bin/check_flexible_itp.py --itp tests/out/flex/flex_good.itp \
+    --beads 4-6 --n-beads 10 --seq FKA \
+    || { echo "FAIL: a correctly flexible .itp was rejected"; exit 1; }
+for v in pair angle dihedral; do
+    if python3 bin/check_flexible_itp.py --itp tests/out/flex/flex_$v.itp \
+            --beads 4-6 --n-beads 10 --seq FKA >/dev/null 2>&1; then
+        echo "FAIL: a surviving structure term ($v) was not caught"; exit 1
+    fi
+done
+# One extra N-terminal bead: the bead count is right for the file but the
+# selection now sits one residue over, and the sequence check must say so.
+if python3 bin/check_flexible_itp.py --itp tests/out/flex/flex_shifted.itp \
+        --beads 4-6 --n-beads 11 --seq FKA >tests/out/flex/shifted.log 2>&1; then
+    echo "FAIL: a selection one bead off was accepted"; exit 1
+fi
+grep -q "spell 'AFK'" tests/out/flex/shifted.log \
+    || { echo "FAIL: the off-by-one was not reported as a sequence mismatch"; exit 1; }
+if python3 bin/check_flexible_itp.py --itp tests/out/flex/flex_good.itp \
+        --beads 4-6 --n-beads 11 --seq FKA >/dev/null 2>&1; then
+    echo "FAIL: a bead-count mismatch was accepted"; exit 1
+fi
+echo "check_flexible_itp: pass, and all five failure modes refused"
+
+echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"

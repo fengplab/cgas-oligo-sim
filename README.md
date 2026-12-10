@@ -129,6 +129,40 @@ intersected with ChIP output without an implicit conversion. Anything crossing
 into genomic space must be lifted onto the project's genome build first; that
 is not done here.
 
+### Prepared structures and flexible spans
+
+`prepare_structures.py` writes `<out-dir>/prepared_structures.tsv`, which is
+what `--prepared_structures` takes: `structure_id, pdb` plus three optional
+columns, `flexible_beads, flexible_seq, n_protein_beads`. Generate it; do not
+hand-edit it. The bead indices are positions in the exact file named in `pdb`
+and mean nothing for any other file.
+
+They come from the `flexible_auth` column of `structures.tsv` (author
+numbering, e.g. `253-260,290-304,364-370`). In `GENESIS_SETUP` those beads are
+declared `AICG2p_IDR_local` and `AICG2p_IDR_nonlocal` through
+`aa_2_cg.jl --config`, which, in genesis_cg_tool `52b13a3a`:
+
+- drops every Gō native contact involving them, and
+- drops the structure-based Gaussian angle (type 21) and dihedral (type 21/41/43)
+  terms involving them, keeping the sequence-based flexible local potential
+  (angle 22, dihedral 22/52) that every residue has.
+
+Bonds, charges and excluded volume stay, so a basic loop still interacts with
+DNA electrostatically; what goes is any preference for the conformation the
+input file happens to hold. This is used for loops rebuilt by `rosetta_gaps`
+whose spread report calls them undetermined: promoting one model's loops as-is
+would make that conformation the native state, and nothing downstream could
+penalise it.
+
+After the build, `bin/check_flexible_itp.py` reads `cgas_cg.itp` and fails the
+task unless the bead count matches, the selected beads spell the expected
+sequence, no native contact touches them, and every angle and dihedral that
+touches them is a flexible type. The setting is verified in the output, not
+assumed from the input.
+
+`params.pwmcos` together with flexible spans is refused at launch: whether
+the PWMcos term honours the IDR selection has not been verified.
+
 ### Site identity
 
 `site_id` comes from the sites table, never from filename order. Pose

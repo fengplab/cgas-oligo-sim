@@ -267,6 +267,52 @@ else
 fi
 
 echo
+echo "== prepare_structures: flexible spans become bead indices =="
+# aa_2_cg.jl takes the selection as BEAD indices: positions in the file it
+# reads, one per residue, in file order. The repaired fixture chain is auth
+# 102-119, so auth 104-115 must come out as beads 3-14 - an off-by-one here
+# would make the wrong residues flexible with nothing to notice it.
+is "prepared_structures.tsv written for the pipeline" \
+   "$( [ -s "$T/prep/prepared_structures.tsv" ] && echo yes)" yes
+is "no flexible_auth, no beads" \
+   "$(awk -F'\t' 'NR==2 {print ($4=="" ? "empty" : $4)}' \
+       "$T/prep/prepared_structures.tsv")" empty
+
+printf 'structure_id\tpdb_id\tchain\tcif_path\trevert\tassembly\tflexible_auth\n' \
+    > "$T/s_flex.tsv"
+printf 'repaired\tFAKE\tA\t%s\tauto\t\t104-115\n' "$T/out/fake.repaired.cif" \
+    >> "$T/s_flex.tsv"
+python3 "$REPO/bin/prepare_structures.py" --samplesheet "$T/s_flex.tsv" \
+    --reference "$T/reference.fasta" --out-dir "$T/prep_flex" \
+    > "$T/prep_flex.log" 2>&1
+PS="$T/prep_flex/prepared_structures.tsv"
+is "auth 104-115 -> beads 3-14" "$(awk -F'\t' 'NR==2 {print $4}' "$PS")" "3-14"
+is "18 protein beads recorded" "$(awk -F'\t' 'NR==2 {print $6}' "$PS")" 18
+is "flexible_seq covers the 12 residues" \
+   "$(awk -F'\t' 'NR==2 {print length($5)}' "$PS")" 12
+is "and is their sequence" "$(awk -F'\t' 'NR==2 {print $5}' "$PS")" \
+   "MMSTVWYACDEF"
+
+# A value that disagrees with the spans promote.py recorded is refused.
+sed 's/104-115$/104-114/' "$T/s_flex.tsv" > "$T/s_flex_bad.tsv"
+dies python3 "$REPO/bin/prepare_structures.py" \
+    --samplesheet "$T/s_flex_bad.tsv" --reference "$T/reference.fasta" \
+    --out-dir "$T/prep_flex_bad"
+# A range reaching a residue that is not in the file is refused, rather than
+# applied to whatever residues remain. Remove the sidecar so this is tested on
+# its own and not via the disagreement above.
+mv "$T/out/fake.repaired.cif.flexible.tsv" "$T/side.bak"
+sed 's/104-115$/100-105/' "$T/s_flex.tsv" > "$T/s_flex_gap.tsv"
+dies python3 "$REPO/bin/prepare_structures.py" \
+    --samplesheet "$T/s_flex_gap.tsv" --reference "$T/reference.fasta" \
+    --out-dir "$T/prep_flex_gap"
+sed 's/104-115$/110-105/' "$T/s_flex.tsv" > "$T/s_flex_back.tsv"
+dies python3 "$REPO/bin/prepare_structures.py" \
+    --samplesheet "$T/s_flex_back.tsv" --reference "$T/reference.fasta" \
+    --out-dir "$T/prep_flex_back"
+mv "$T/side.bak" "$T/out/fake.repaired.cif.flexible.tsv"
+
+echo
 echo "== make_inputs, short fixed run between two loops =="
 # Two internal gaps five observed residues apart. At --flank 2 their loop spans
 # leave ONE fixed residue between them, which is a single C-alpha: it pins a
