@@ -98,8 +98,10 @@ workflow {
                      'Samplesheet TSV with a structure_id column; see ' +
                      'conf/structures.template.tsv')
         requireParam('prepared_structures', params.prepared_structures,
-                     'TSV: structure_id, pdb. Output of prepare_structures.py, ' +
-                     'which is run by hand - it is not in the workflow.')
+                     'TSV: structure_id, pdb[, flexible_beads, flexible_seq, ' +
+                     'n_protein_beads]. Written by prepare_structures.py as ' +
+                     '<out-dir>/prepared_structures.tsv; that step is run by ' +
+                     'hand - it is not in the workflow.')
 
         // Checked here rather than in GENESIS_SETUP's script block, so a typo
         // stops the run before any task is submitted instead of after the
@@ -143,11 +145,33 @@ workflow {
                       file(row.fasta, checkIfExists: true))
             }
 
+        // flexible_* are optional, so a hand-written two-column sheet still
+        // works. When present they were computed by prepare_structures.py from
+        // the exact file in `pdb`: bead indices are positions in that file, and
+        // are only meaningful together with it. GENESIS_SETUP declares those
+        // beads AICG2p_IDR_local/_nonlocal and then checks the .itp to prove it.
         ch_structures = channel.fromPath(params.prepared_structures, checkIfExists: true)
             .splitCsv(header: true, sep: '\t')
             .map { row ->
                 requireCols(row, ['structure_id', 'pdb'], 'prepared_structures samplesheet')
-                tuple(row.structure_id, file(row.pdb, checkIfExists: true))
+                def flex = [beads  : (row.flexible_beads ?: '').trim(),
+                            n_beads: (row.n_protein_beads ?: '').trim(),
+                            seq    : (row.flexible_seq ?: '').trim()]
+                if (flex.beads && !(flex.n_beads && flex.seq)) {
+                    error "prepared_structures: ${row.structure_id} has " +
+                          "flexible_beads but no n_protein_beads/flexible_seq. " +
+                          "Regenerate the sheet with prepare_structures.py " +
+                          "rather than editing it: the checks after the CG " +
+                          "build need both."
+                }
+                if (flex.beads && params.pwmcos) {
+                    error "prepared_structures: ${row.structure_id} declares " +
+                          "flexible spans and params.pwmcos is on. Whether " +
+                          "genesis_cg_tool's PWMcos term honours the IDR " +
+                          "selection is UNVERIFIED, so the combination is " +
+                          "refused rather than run unchecked."
+                }
+                tuple(row.structure_id, file(row.pdb, checkIfExists: true), flex)
             }
 
         ch_pfms = params.motif_pfms
@@ -194,25 +218,25 @@ workflow {
                 tuple(struct, seq, arm, mode, motif, lineage, fasta)
             }
             .combine(ch_structures, by: 0)
-            .map { _struct, seq, arm, mode, motif, lineage, fasta, pdb ->
-                tuple(motif, seq, arm, mode, lineage, fasta, pdb)
+            .map { _struct, seq, arm, mode, motif, lineage, fasta, pdb, flex ->
+                tuple(motif, seq, arm, mode, lineage, fasta, pdb, flex)
             }
             // A motif arm needs its PFM; every other arm stages the placeholder.
-            .branch { motif, _seq, _arm, _mode, _lineage, _fasta, _pdb ->
+            .branch { motif, _seq, _arm, _mode, _lineage, _fasta, _pdb, _flex ->
                 with_motif: motif as boolean
                 without:    true
             }
 
         ch_setup_motif = ch_setup.with_motif
             .combine(ch_pfms, by: 0)
-            .map { _motif, seq, arm, mode, lineage, fasta, pdb, pfm ->
-                tuple(seq, lineage, arm, mode, _motif, fasta, pdb, pfm)
+            .map { _motif, seq, arm, mode, lineage, fasta, pdb, flex, pfm ->
+                tuple(seq, lineage, arm, mode, _motif, fasta, pdb, pfm, flex)
             }
 
         ch_setup_plain = ch_setup.without
             .combine(ch_no_file)
-            .map { _motif, seq, arm, mode, lineage, fasta, pdb, no_file ->
-                tuple(seq, lineage, arm, mode, '', fasta, pdb, no_file)
+            .map { _motif, seq, arm, mode, lineage, fasta, pdb, flex, no_file ->
+                tuple(seq, lineage, arm, mode, '', fasta, pdb, no_file, flex)
             }
 
         ch_setup_all = ch_setup_motif.mix(ch_setup_plain)

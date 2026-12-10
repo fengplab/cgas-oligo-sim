@@ -49,9 +49,14 @@
 #   usually '1', but confirm rather than assume).
 # Non-protein chains are ALWAYS dropped, so 6CT9's crystallographic 17-mer
 # (chains B/C) and its Zn do not reach the CG build.
-structure_id	pdb_id	chain	cif_path	revert	assembly
-cgas_apo_human	4MKP	all	FILL_IN/4mkp.cif	auto	
-cgas_dna_monomer	6CT9	all	FILL_IN/6ct9.cif	auto	
+# flexible_auth: optional author-numbered ranges ("253-260,290-304") whose
+#   residues the CG model must NOT hold in their deposited conformation. For a
+#   structure repaired by rosetta_gaps, use the value promote.py prints; it is
+#   checked against the <cif>.flexible.tsv it wrote. Blank = fully structured.
+#   An omitted column is the same as blank, so older sheets still work.
+structure_id	pdb_id	chain	cif_path	revert	assembly	flexible_auth
+cgas_apo_human	4MKP	all	FILL_IN/4mkp.cif	auto		
+cgas_dna_monomer	6CT9	all	FILL_IN/6ct9.cif	auto		
 #
 # DIMER ROW DISABLED. 6CT9 declares NO dimeric assembly - every declared
 # assembly is monomeric - so the `assembly` column cannot produce the 2:2

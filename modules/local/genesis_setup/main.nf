@@ -52,9 +52,12 @@ process GENESIS_SETUP {
     // and pfm as separate inputs made them broadcast value channels, so every
     // arm would have received the same structure - which silently defeats the
     // whole point of a structure arm.
+    // flex: [beads: "93-100,130-144", n_beads: "361", seq: "..."], all empty
+    // when the structure declares no flexible spans. Bead indices are
+    // positions in cgas_pdb, computed by prepare_structures.py from that file.
     input:
     tuple val(sequence_id), val(lineage_id), val(arm), val(mode), val(motif),
-          path(seq_fasta), path(cgas_pdb), path(pfm)
+          path(seq_fasta), path(cgas_pdb), path(pfm), val(flex)
 
     output:
     tuple val(sequence_id), val(lineage_id), val(arm),
@@ -108,6 +111,42 @@ process GENESIS_SETUP {
     def jl_env = "export JULIA_DEPOT_PATH=\"\$PWD/.julia-depot:${depot_tail}\"" +
                  "\n    export JULIA_PROJECT='${jl_project}'"
     def jl_version = params.julia_exe ? params.julia_exe : 'julia'
+    // Flexible spans. aa_2_cg.jl --config reads a TOML whose [IDR] table names
+    // beads with its own selection syntax ("a to b, c"; selection.jl). Two
+    // keys, the same beads in both (coarse_graining.jl, genesis_cg_tool
+    // 52b13a3a):
+    //   AICG2p_IDR_nonlocal  drops every Go native contact touching them;
+    //   AICG2p_IDR_local     drops the structure-based Gaussian 1-3 angle and
+    //                        1-4 dihedral terms touching them, leaving the
+    //                        sequence-based flexible local potential.
+    // The shipped example test/coarse-graining/histone.toml declares histone
+    // tails flexible exactly this way.
+    //
+    // The TOML carries NO comments: genesis_cg_tool's own TOML reader splits
+    // any line containing '=' as a key, comment or not.
+    def flex_beads = (flex?.beads ?: '').toString()
+    def idr_sel = flex_beads.tokenize(',').collect { r ->
+        def ab = r.trim().tokenize('-')
+        ab.size() == 2 ? "${ab[0]} to ${ab[1]}" : ab[0]
+    }.join(', ')
+    def config_flag = flex_beads ? '--config idr.toml ' : ''
+    def idr_write = flex_beads ? """
+    # Flexible spans: beads ${flex_beads} (prepare_structures.py, from ${cgas_pdb}).
+    printf '[IDR]\nAICG2p_IDR_local = "%s"\nAICG2p_IDR_nonlocal = "%s"\n' \
+        '${idr_sel}' '${idr_sel}' > idr.toml
+    { echo "flexible spans (beads): ${flex_beads}"; cat idr.toml; } \
+        | tee -a ${prefix}_setup.log
+""" : """
+    echo "flexible spans: none - every residue keeps its native-structure terms" \
+        | tee -a ${prefix}_setup.log
+"""
+    // Read the OUTPUT, not the input: a TOML that is ignored or names the
+    // wrong beads still yields a clean-looking .itp with the loops pinned.
+    def idr_check = flex_beads ? """
+    check_flexible_itp.py --itp cgas_cg.itp --beads '${flex_beads}' \
+        --n-beads ${flex.n_beads} --seq '${flex.seq}' 2>&1 \
+        | tee -a ${prefix}_setup.log
+""" : ''
     def pwmcos_block = params.pwmcos ? """
     # PWMcos ON. The PFM becomes a force-field term, so this arm imposes the
     # motif and cannot test whether cGAS prefers it.
@@ -135,7 +174,8 @@ process GENESIS_SETUP {
     # `if verbose`. Without the flag the one diagnostic for a chain break in
     # the reference structure is never printed, and the bond is still created
     # with the measured distance as its equilibrium length.
-    ${jl} ${tool}/src/aa_2_cg.jl ${cgas_pdb} ${cif_flag}\\
+${idr_write}
+    ${jl} ${tool}/src/aa_2_cg.jl ${cgas_pdb} ${cif_flag}${config_flag}\\
         --force-field-protein AICG2+ \\
         --force-field-DNA 3SPN.2C \\
         --verbose \\
@@ -173,7 +213,7 @@ process GENESIS_SETUP {
         grep -i 'abnormal bond length' ${prefix}_setup.log >&2
         exit 1
     fi
-${pwmcos_block}
+${idr_check}${pwmcos_block}
     mkdir -p top
     cp ${prefix}_dna_cg.itp cgas_cg.itp top/
 
@@ -222,6 +262,7 @@ ${pwmcos_block}
 	"${task.process}":
 	    genesis_cg_tool: "\$(git -C ${tool} rev-parse HEAD 2>/dev/null || echo 'not a git checkout')"
 	    dna_template: "${params.dna_template}"
+	    flexible_beads: "${flex_beads ?: 'none'}"
 	    julia: \$(${jl_version} --version | awk '{print \$3}')
 	VERSIONS
     """
@@ -235,7 +276,10 @@ ${pwmcos_block}
     echo stub > ${prefix}_init.gro
     printf 'bead_index\\trole\\tnt_index\\tstrand\\tcopy\\n0\\tdna\\t1\\t1\\t1\\n' \\
         > ${prefix}_bead_map.tsv
-    echo stub > ${prefix}_setup.log
+    # Records the flexible selection that reached this task, so a stub run
+    # proves the structure join carries it and not only that the task ran.
+    echo "flexible spans (beads): ${flex?.beads ?: 'none'} n_beads=${flex?.n_beads ?: ''} seq=${flex?.seq ?: ''}" \
+        > ${prefix}_setup.log
     echo '"${task.process}": {stub: true}' > versions.yml
     """
 }
