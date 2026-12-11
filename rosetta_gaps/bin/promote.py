@@ -60,6 +60,33 @@ def read_model(path: Path) -> gemmi.Structure:
     return st
 
 
+def is_amino_acid(res: gemmi.Residue) -> bool:
+    info = gemmi.find_tabulated_residue(res.name)
+    return bool(info and info.is_amino_acid())
+
+
+def protein_part(mdl: gemmi.Model, name: str, where: str) -> int:
+    """Index of the one chain object named `name` that holds the protein.
+
+    gemmi groups _atom_site rows into chain objects by contiguity, so one
+    author chain can arrive as several objects with the same name. wwPDB files
+    write every polymer before any ligand, so 6CT9's chain A reads as A
+    (protein), B and C (DNA), then A again (its zinc). Picking "the" chain by
+    name then takes whichever part a loop happens to see last - the zinc - and
+    a refusal on the count is the lucky outcome. Choose by content: exactly one
+    part may contain amino acids.
+    """
+    parts = [i for i, c in enumerate(mdl) if c.name == name]
+    if not parts:
+        die(f"{where}: no chain {name}")
+    prot = [i for i in parts if any(is_amino_acid(r) for r in mdl[i])]
+    if len(prot) != 1:
+        die(f"{where}: chain {name} arrives as {len(parts)} part(s), "
+            f"{len(prot)} of them holding amino acids; expected exactly one "
+            "protein part, so the residues to replace are ambiguous")
+    return prot[0]
+
+
 def flexible_spans(prov: dict, numbering: pd.DataFrame) -> list[dict]:
     """Each loop span of provenance.json, in author numbering.
 
@@ -182,12 +209,10 @@ def main() -> None:
     src = gemmi.make_structure_from_block(block)
     src.setup_entities()
 
-    mchain = None
-    for c in model[0]:
-        if c.name == chain_name:
-            mchain = c
-    if mchain is None:
-        die(f"chain {chain_name} absent from {args.model}")
+    mchain = model[0][protein_part(model[0], chain_name, args.model)]
+    # Only the amino acids are the chain numbering.tsv describes; a ligand that
+    # Rosetta wrote into the same part is not rebuilt and not copied from here.
+    mchain = [r for r in mchain if is_amino_acid(r)]
     if len(mchain) != len(numbering):
         die(f"{args.model} chain {chain_name} has {len(mchain)} residues, "
             f"numbering.tsv has {len(numbering)}. Refusing to map them.")
@@ -212,12 +237,21 @@ def main() -> None:
         die(f"the promoted chain's sequence does not match "
             f"expected_sequence.txt ({len(seq_in)} vs {len(expected)}).")
 
-    model_idx = [i for i, c in enumerate(src[0]) if c.name == chain_name]
-    if len(model_idx) != 1:
-        die(f"source file has {len(model_idx)} chains named {chain_name}; "
-            "expected exactly one.")
-    src[0].add_chain(new_chain, pos=model_idx[0])
-    del src[0][model_idx[0] + 1]
+    # Replace only the protein part, and keep any ligand that shared it. A
+    # zinc written straight after its protein (chain A as the last polymer, or
+    # a PDB-format source) lands in the SAME part; replacing the part whole
+    # would drop it with nothing to say so. The docstring's promise is that
+    # everything but the protein comes from the source untouched.
+    def n_ligands(mdl):
+        return sum(1 for c in mdl if c.name == chain_name
+                   for r in c if not is_amino_acid(r))
+    ligands_before = n_ligands(src[0])
+    idx = protein_part(src[0], chain_name, prov["source_cif"])
+    for r in src[0][idx]:
+        if not is_amino_acid(r):
+            new_chain.add_residue(r)
+    src[0].add_chain(new_chain, pos=idx)
+    del src[0][idx + 1]
     src.setup_entities()
 
     # Coordinates only: leaving `assembly` off keeps the deposited assembly,
@@ -256,14 +290,15 @@ def main() -> None:
     cblock = check.sole_block()
     cst = gemmi.make_structure_from_block(cblock)
     cst.setup_entities()
-    got = None
-    for c in cst[0]:
-        if c.name == chain_name:
-            got = c
-    if got is None or len(got) != len(numbering):
-        die(f"{out} re-read with "
-            f"{0 if got is None else len(got)} residues in chain "
+    got = sum(1 for c in cst[0] if c.name == chain_name
+              for r in c if is_amino_acid(r))
+    if got != len(numbering):
+        die(f"{out} re-read with {got} amino-acid residues in chain "
             f"{chain_name}, expected {len(numbering)}.")
+    if n_ligands(cst[0]) != ligands_before:
+        die(f"{out} re-read with {n_ligands(cst[0])} non-protein residue(s) "
+            f"in chain {chain_name}; the source had {ligands_before}. A "
+            "ligand was lost or duplicated in the rewrite.")
     for cat, why in (("_struct_ref_seq_dif.", "WT-reversion cross-check"),
                      ("_pdbx_struct_assembly.", "assembly expansion")):
         now = len(cblock.find_mmcif_category(cat))

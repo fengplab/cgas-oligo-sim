@@ -202,6 +202,38 @@ python3 "$RG/bin/promote.py" --work-dir "$W" --model "$W/models/ngk_0006.pdb" \
 has "seq_dif preserved" "_struct_ref_seq_dif." "$T/out/fake.repaired.cif"
 has "assembly preserved" "_pdbx_struct_assembly." "$T/out/fake.repaired.cif"
 has "scheme updated" "marked 5 residue(s) observed" "$T/promote.log"
+# gemmi groups _atom_site rows into chain objects by contiguity. wwPDB files
+# write every polymer before any ligand, so 6CT9's chain A arrives as two
+# parts: protein, then (after the DNA) its zinc. promote must replace the
+# protein part, leave the zinc part alone, and keep a zinc that shares the
+# protein's part instead of dropping it with the protein.
+for layout in after-polymers in-protein-part; do
+    python3 "$HERE/make_fixture.py" "$T/zn_$layout.cif" --zinc "$layout" >/dev/null
+    rm -rf "$T/zn_work_$layout"; cp -r "$W" "$T/zn_work_$layout"
+    python3 - "$T/zn_work_$layout/provenance.json" "$T/zn_$layout.cif" <<'PYJ'
+import json, sys
+p = json.load(open(sys.argv[1])); p["source_cif"] = sys.argv[2]
+json.dump(p, open(sys.argv[1], "w"))
+PYJ
+    if python3 "$RG/bin/promote.py" --work-dir "$T/zn_work_$layout" \
+            --model "$T/zn_work_$layout/models/ngk_0006.pdb" \
+            --out "$T/out/zn_$layout.cif" > "$T/zn_$layout.log" 2>&1; then
+        ok "promote handles a zinc $layout"
+    else
+        bad "promote refused a zinc $layout"; tail -3 "$T/zn_$layout.log"
+    fi
+    is "zinc $layout: protein residues in chain A" "$(python3 -c "
+import gemmi,sys
+st=gemmi.make_structure_from_block(gemmi.cif.read('$T/out/zn_$layout.cif').sole_block())
+print(sum(1 for c in st[0] if c.name=='A' for r in c
+          if (gemmi.find_tabulated_residue(r.name) or 0) and
+             gemmi.find_tabulated_residue(r.name).is_amino_acid()))")" 18
+    is "zinc $layout: the zinc survives" "$(python3 -c "
+import gemmi
+st=gemmi.make_structure_from_block(gemmi.cif.read('$T/out/zn_$layout.cif').sole_block())
+print(sum(1 for c in st[0] for r in c if r.name=='ZN'))")" 1
+done
+
 # An unchecked or failing model must not be promotable.
 dies python3 "$RG/bin/promote.py" --work-dir "$W" \
     --model "$W/models/does_not_exist.pdb" --out "$T/out/nope.cif"

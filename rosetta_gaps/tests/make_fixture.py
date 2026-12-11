@@ -11,6 +11,11 @@ Gaps planted (author numbering, offset = +100 from SEQRES index):
     112-113    2 residues  internal     -> eligible
     120        1 residue   C-terminal   -> ineligible, no C-side anchor
 
+--zinc places one zinc in author chain A. `after-polymers` writes it after the
+DNA, as wwPDB orders _atom_site, so gemmi reads chain A as TWO parts (protein,
+then zinc) - 6CT9's layout. `in-protein-part` writes it straight after the
+protein, so it shares the protein's part.
+
 --unobserved overrides that set, so a test can plant gaps a chosen distance
 apart. Two internal gaps five observed residues apart leave, at --flank 2, a
 single fixed residue between their loop spans - the arrangement that let
@@ -36,6 +41,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out", nargs="?", default="fixture.cif")
+    ap.add_argument("--zinc", choices=("none", "after-polymers",
+                                         "in-protein-part"), default="none")
     ap.add_argument("--unobserved",
                     help="comma-separated SEQRES indices with no coordinates, "
                          "replacing the planted set")
@@ -163,10 +170,18 @@ def main() -> None:
             x, y, z = bb[name]
             L.append(f"ATOM {serial} {elem} {name} . {three} A 1 {i} ? "
                      f"{x:.3f} {y:.3f} {z:.3f} 1.00 20.00 ? {auth} A 1")
+    zinc = ("HETATM {} ZN ZN . ZN C 3 . ? 5.000 5.000 5.000 1.00 30.00 2 "
+            "201 A 1")
+    if args.zinc == "in-protein-part":
+        serial += 1
+        L.append(zinc.format(serial))
     for j, nt in enumerate(DNA, start=1):
         serial += 1
         L.append(f"ATOM {serial} P P . D{nt} B 2 {j} ? "
                  f"{j * 6.0:.3f} 20.000 0.000 1.00 25.00 ? {j} B 1")
+    if args.zinc == "after-polymers":
+        serial += 1
+        L.append(zinc.format(serial))
     L.append("#")
 
     out.write_text("\n".join(L) + "\n")
