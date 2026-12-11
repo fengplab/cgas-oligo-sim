@@ -208,6 +208,31 @@ nextflow run main.nf -profile slurm,stub_local -stub-run \
 head -20 work/<hash>/.command.run   # expect -p, --ntasks, --cpus-per-task, --mem; no -t
 ```
 
+### First real run: simulations only
+
+A full run needs `--null_occupancy` and `--rmsd_cutoff`, and both come from
+simulations: the null is the occupancy of shuffled oligos, and the cutoff is
+chosen from real poses. `--simulate_only` runs the arm matrix through
+`GENESIS_SETUP`, `GENESIS_CG_RUN` and `EXTRACT_OCCUPANCY` and stops, needing
+neither.
+
+Published under `--outdir`:
+
+| path | what |
+| - | - |
+| `genesis_setup/` | per (oligo, arm) topology, bead map and `_setup.log` (which records the flexible spans and the `check_flexible_itp` verdict) |
+| `genesis_cg_run/` | trajectories and GENESIS logs, one per replicate |
+| `extract_occupancy/` | per-replicate occupancy, contacts, orientation |
+| `occupancy/occupancy_<arm>.tsv` | one long-format table per arm: `sequence_id, replicate, position, dwell_frac` |
+| `occupancy/contacts_all.tsv` | contacts pooled across arms, arm kept as a column |
+
+Later, run the same command **without** `--simulate_only`, with
+`--null_occupancy`, `--rmsd_cutoff` and `-resume`. Every setup, simulation and
+extraction task is reused from the work directory; only site calling, poses,
+clustering and the report run. This needs the same work directory and
+unchanged inputs: change a parameter that a simulation task reads and that
+task reruns.
+
 ### Running this on a different cluster
 
 Every Slurm setting here is tuned for one site. Check all of these before the

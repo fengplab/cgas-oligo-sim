@@ -71,23 +71,35 @@ workflow {
 
     requireParam('outdir', params.outdir,
                  'Publish directory on NFS, so results open from the laptop.')
-    requireParam('null_occupancy', params.null_occupancy,
-                 'Long-format TSV of the matched shuffle null. The occupancy ' +
-                 'threshold is defined against it, so it is not optional. ' +
-                 'BUILD_NULL_PANEL is unimplemented, so supply it directly. ' +
-                 'It is reachable as -entry BUILD_NULL, which refuses until ' +
-                 'it is written.')
-    if (!params.oligos) {
-        requireParam('poses', params.poses,
-                     'Samplesheet TSV: sequence_id, site_id, npz_path. ' +
-                     'Required only when params.oligos is unset, because then ' +
-                     'nothing in the run extracts poses.')
-    }
-    requireParam('rmsd_cutoff', params.rmsd_cutoff,
-                 'Pose-clustering cutoff in Angstrom. No default: run ' +
-                 'cluster_poses.py --report-only and choose from the sweep.')
 
-    ch_null = channel.fromPath(params.null_occupancy, checkIfExists: true)
+    // simulate_only stops after occupancy extraction. It exists because the
+    // two inputs below can only be produced FROM simulations: the null is the
+    // occupancy of shuffled oligos, and rmsd_cutoff is chosen from real poses.
+    // Requiring them up front made the first real run impossible. Rerunning
+    // the same command later without the flag, with -resume, reuses every
+    // simulation task, so nothing expensive runs twice.
+    if (params.simulate_only && !params.oligos) {
+        error "params.simulate_only needs params.oligos: with no oligos " +
+              "there is nothing to simulate."
+    }
+    if (!params.simulate_only) {
+        requireParam('null_occupancy', params.null_occupancy,
+                     'Long-format TSV of the matched shuffle null. The ' +
+                     'occupancy threshold is defined against it, so it is ' +
+                     'not optional. BUILD_NULL_PANEL is unimplemented, so ' +
+                     'supply it directly. To run the simulations before a ' +
+                     'null exists, pass --simulate_only.')
+        if (!params.oligos) {
+            requireParam('poses', params.poses,
+                         'Samplesheet TSV: sequence_id, site_id, npz_path. ' +
+                         'Required only when params.oligos is unset, because ' +
+                         'then nothing in the run extracts poses.')
+        }
+        requireParam('rmsd_cutoff', params.rmsd_cutoff,
+                     'Pose-clustering cutoff in Angstrom. No default: run ' +
+                     'cluster_poses.py --report-only and choose from the ' +
+                     'sweep.')
+    }
 
     if (params.oligos) {
 
@@ -318,6 +330,32 @@ workflow {
             .mix(GENESIS_CG_RUN.out.versions)
             .mix(EXTRACT_OCCUPANCY.out.versions)
 
+        // Every replicate in the job matrix must reach an occupancy table.
+        // The joins above are combine(by:), which drop a key instead of
+        // failing; a lost replicate would leave an arm silently thinner than
+        // its declared replicate count, and replicate_frac would be computed
+        // against the wrong denominator.
+        ch_jobs_obs.count()
+            .combine(EXTRACT_OCCUPANCY.out.occupancy.count())
+            .subscribe { expected, got ->
+                if (got != expected) {
+                    error "occupancy extracted for ${got} of ${expected} " +
+                          "replicate jobs: ${expected - got} were lost " +
+                          "between the job matrix and EXTRACT_OCCUPANCY."
+                }
+            }
+
+        // One long-format table per arm, the shape CALL_SITES and a later
+        // --occupancy run read. Published in both modes: in simulate_only it
+        // is the deliverable, in a full run it is the record of what was
+        // called against.
+        EXTRACT_OCCUPANCY.out.occupancy
+            .map { _seq, arm, f ->
+                tuple("occupancy_${arm.replaceAll(/[^A-Za-z0-9._-]/, '_')}.tsv", f)
+            }
+            .collectFile(keepHeader: true, skip: 1, sort: true,
+                         storeDir: "${params.outdir}/occupancy")
+
     } else {
 
         requireParam('occupancy', params.occupancy,
@@ -337,106 +375,117 @@ workflow {
         ch_sim_versions = channel.empty()
     }
 
-    // Called once for both paths: a process may be invoked only once per
-    // workflow, so this cannot sit inside either branch.
-    CALL_SITES(ch_occ_by_arm, ch_null.first())
-
-    if (params.oligos) {
-
-        // ---- poses, per (arm, sequence_id), after that arm's sites exist ----
-        // Trajectories are grouped so one task sees every replicate of a pair,
-        // and the replicate labels travel with them so the pairing is explicit
-        // rather than positional.
-        ch_traj_grouped = GENESIS_CG_RUN.out.traj
-            .map { seq, _lineage, arm, replicate, dcd ->
-                tuple(tuple(arm, seq), replicate, dcd)
-            }
-            .groupTuple()
-
-        ch_pose_in = ch_traj_grouped
-            .combine(
-                GENESIS_SETUP.out.bead_map
-                    .map { seq, arm, bm -> tuple(tuple(arm, seq), bm) },
-                by: 0
-            )
-            .map { key, reps, dcds, bm -> tuple(key[0], key[1], reps, dcds, bm) }
-            // Sites are per arm, so join on the arm alone: every sequence in
-            // that arm reads the same sites table.
-            .combine(CALL_SITES.out.sites, by: 0)
-
-        EXTRACT_POSES(ch_pose_in)
-
-        ch_poses = EXTRACT_POSES.out.manifest
-            .map { _arm, f -> f }
-            .splitCsv(header: true, sep: '\t')
-            .map { row ->
-                requireCols(row, ['sequence_id', 'site_id', 'npz_path'],
-                            'extracted poses manifest')
-                tuple(row.sequence_id, row.site_id,
-                      file(row.npz_path, checkIfExists: true))
-            }
-
-        // ---- one report across all arms ----
-        // arm=path pairs, so the script never infers an arm from a filename.
-        CROSS_ARM_REPORT(
-            CALL_SITES.out.sites.map   { arm, f -> "${arm}=${f.name}" }.collect(),
-            CALL_SITES.out.profile.map { arm, f -> "${arm}=${f.name}" }.collect(),
-            CALL_SITES.out.sites.map   { _arm, f -> f }.collect(),
-            CALL_SITES.out.profile.map { _arm, f -> f }.collect()
-        )
-
-        ch_sites       = CROSS_ARM_REPORT.out.sites
-        ch_extra_vers  = EXTRACT_POSES.out.versions
-            .mix(CROSS_ARM_REPORT.out.versions)
-
+    if (params.simulate_only) {
+        // Stop here. Setup logs, trajectories, per-replicate occupancy and
+        // contacts are published by the process-scope publishDir; the
+        // per-arm occupancy tables and contacts_all.tsv by collectFile above.
+        ch_sim_versions
+            .collectFile(name: 'versions.yml', storeDir: "${params.outdir}/pipeline_info")
     } else {
 
-        ch_poses = channel.fromPath(params.poses, checkIfExists: true)
-            .splitCsv(header: true, sep: '\t')
-            .map { row ->
-                requireCols(row, ['sequence_id', 'site_id', 'npz_path'],
-                            'poses samplesheet')
-                tuple(row.sequence_id, row.site_id,
-                      file(row.npz_path, checkIfExists: true))
-            }
-        // .first() here, not at the consumers: this makes ch_sites a value
-        // channel in BOTH branches, so it can feed two processes.
-        ch_sites      = CALL_SITES.out.sites.map { _arm, f -> f }.first()
-        ch_extra_vers = channel.empty()
+        ch_null = channel.fromPath(params.null_occupancy, checkIfExists: true)
+
+        // Called once for both paths: a process may be invoked only once per
+        // workflow, so this cannot sit inside either branch.
+        CALL_SITES(ch_occ_by_arm, ch_null.first())
+
+        if (params.oligos) {
+
+            // ---- poses, per (arm, sequence_id), after that arm's sites exist ----
+            // Trajectories are grouped so one task sees every replicate of a pair,
+            // and the replicate labels travel with them so the pairing is explicit
+            // rather than positional.
+            ch_traj_grouped = GENESIS_CG_RUN.out.traj
+                .map { seq, _lineage, arm, replicate, dcd ->
+                    tuple(tuple(arm, seq), replicate, dcd)
+                }
+                .groupTuple()
+
+            ch_pose_in = ch_traj_grouped
+                .combine(
+                    GENESIS_SETUP.out.bead_map
+                        .map { seq, arm, bm -> tuple(tuple(arm, seq), bm) },
+                    by: 0
+                )
+                .map { key, reps, dcds, bm -> tuple(key[0], key[1], reps, dcds, bm) }
+                // Sites are per arm, so join on the arm alone: every sequence in
+                // that arm reads the same sites table.
+                .combine(CALL_SITES.out.sites, by: 0)
+
+            EXTRACT_POSES(ch_pose_in)
+
+            ch_poses = EXTRACT_POSES.out.manifest
+                .map { _arm, f -> f }
+                .splitCsv(header: true, sep: '\t')
+                .map { row ->
+                    requireCols(row, ['sequence_id', 'site_id', 'npz_path'],
+                                'extracted poses manifest')
+                    tuple(row.sequence_id, row.site_id,
+                          file(row.npz_path, checkIfExists: true))
+                }
+
+            // ---- one report across all arms ----
+            // arm=path pairs, so the script never infers an arm from a filename.
+            CROSS_ARM_REPORT(
+                CALL_SITES.out.sites.map   { arm, f -> "${arm}=${f.name}" }.collect(),
+                CALL_SITES.out.profile.map { arm, f -> "${arm}=${f.name}" }.collect(),
+                CALL_SITES.out.sites.map   { _arm, f -> f }.collect(),
+                CALL_SITES.out.profile.map { _arm, f -> f }.collect()
+            )
+
+            ch_sites       = CROSS_ARM_REPORT.out.sites
+            ch_extra_vers  = EXTRACT_POSES.out.versions
+                .mix(CROSS_ARM_REPORT.out.versions)
+
+        } else {
+
+            ch_poses = channel.fromPath(params.poses, checkIfExists: true)
+                .splitCsv(header: true, sep: '\t')
+                .map { row ->
+                    requireCols(row, ['sequence_id', 'site_id', 'npz_path'],
+                                'poses samplesheet')
+                    tuple(row.sequence_id, row.site_id,
+                          file(row.npz_path, checkIfExists: true))
+                }
+            // .first() here, not at the consumers: this makes ch_sites a value
+            // channel in BOTH branches, so it can feed two processes.
+            ch_sites      = CALL_SITES.out.sites.map { _arm, f -> f }.first()
+            ch_extra_vers = channel.empty()
+        }
+
+        // One occupancy and one profile file for the figure steps, which take a
+        // single table each. The per-arm detail lives in the cross-arm comparison.
+        ch_occupancy_one = ch_occ_by_arm.map { _arm, fs -> fs }.flatten().first()
+        ch_profile_one   = CALL_SITES.out.profile.map { _arm, f -> f }.first()
+
+        CLUSTER_POSES(ch_poses, ch_contacts.first())
+
+        MAKE_FIGURES(
+            ch_profile_one,
+            ch_sites,
+            ch_occupancy_one,
+            ch_contacts.first()
+        )
+
+        BUILD_INDEX(
+            ch_sites,
+            CLUSTER_POSES.out.summary.map { _id, f -> f }.collect(),
+            CLUSTER_POSES.out.pdb.map     { _id, f -> f }.collect(),
+            MAKE_FIGURES.out.figures.collect()
+        )
+
+        // No emit section: this is the entry workflow, and only a NAMED workflow may
+        // emit. Outputs reach the user via the process-scope publishDir default in
+        // nextflow.config (mode 'copy', to params.outdir on NFS). That default is
+        // global, so grepping this module for publishDir finds nothing.
+        ch_sim_versions
+            .mix(CALL_SITES.out.versions)
+            .mix(ch_extra_vers)
+            .mix(CLUSTER_POSES.out.versions)
+            .mix(MAKE_FIGURES.out.versions)
+            .mix(BUILD_INDEX.out.versions)
+            .collectFile(name: 'versions.yml', storeDir: "${params.outdir}/pipeline_info")
     }
-
-    // One occupancy and one profile file for the figure steps, which take a
-    // single table each. The per-arm detail lives in the cross-arm comparison.
-    ch_occupancy_one = ch_occ_by_arm.map { _arm, fs -> fs }.flatten().first()
-    ch_profile_one   = CALL_SITES.out.profile.map { _arm, f -> f }.first()
-
-    CLUSTER_POSES(ch_poses, ch_contacts.first())
-
-    MAKE_FIGURES(
-        ch_profile_one,
-        ch_sites,
-        ch_occupancy_one,
-        ch_contacts.first()
-    )
-
-    BUILD_INDEX(
-        ch_sites,
-        CLUSTER_POSES.out.summary.map { _id, f -> f }.collect(),
-        CLUSTER_POSES.out.pdb.map     { _id, f -> f }.collect(),
-        MAKE_FIGURES.out.figures.collect()
-    )
-
-    // No emit section: this is the entry workflow, and only a NAMED workflow may
-    // emit. Outputs reach the user via the process-scope publishDir default in
-    // nextflow.config (mode 'copy', to params.outdir on NFS). That default is
-    // global, so grepping this module for publishDir finds nothing.
-    ch_sim_versions
-        .mix(CALL_SITES.out.versions)
-        .mix(ch_extra_vers)
-        .mix(CLUSTER_POSES.out.versions)
-        .mix(MAKE_FIGURES.out.versions)
-        .mix(BUILD_INDEX.out.versions)
-        .collectFile(name: 'versions.yml', storeDir: "${params.outdir}/pipeline_info")
 }
 
 // ---------------------------------------------------------------------------
