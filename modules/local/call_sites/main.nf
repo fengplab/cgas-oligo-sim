@@ -12,7 +12,7 @@ process CALL_SITES {
     label 'analysis'
     tag  "${arm}/null_p${params.null_percentile}"
 
-    container params.container_python
+    container params.containers['cgas-python']
 
     // The occupancy parts arrive as a list for THIS arm and are concatenated
     // here. Collapsing them earlier with collectFile would have meant encoding

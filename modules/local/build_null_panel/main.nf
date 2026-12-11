@@ -18,7 +18,7 @@ process BUILD_NULL_PANEL {
     label 'analysis'
     tag "${sequence_id}"
 
-    container params.container_python
+    container params.containers['cgas-python']
 
     input:
     tuple val(sequence_id), path(fasta)

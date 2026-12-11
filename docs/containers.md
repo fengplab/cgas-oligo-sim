@@ -7,19 +7,18 @@ the single source of truth, read once at launch into `params.containers`
 
 ## Published images
 
-`docs/containers.tsv` is empty apart from its header: nothing has been built
-yet. After a build it holds one row per image, and this table is updated from
-it.
+From `docs/containers.tsv`; updated after each build.
 
 | name | image | built (UTC) |
 | - | - | - |
-| _none yet_ | | |
+| `cgas-python` | `oras://docker.io/bradlem9/cgas-python:5461eff619c9109f` | 2026-12-10T19:52:34Z |
+| `genesis-cg` | `oras://docker.io/bradlem9/genesis-cg:27b4bd21cdc49d47` | 2026-11-30T19:43:06Z — predates the `python3` fix; rebuild |
 
-While a name is absent, the processes that will use it keep their current
-`params.container_*` value — which is `null`, so they run natively. Nothing in
-`required_containers` in `main.nf` may name an unpublished image: the check
-there stops the run before any task starts, because a missing name would leave
-`container` null and run the task outside Singularity with no error.
+Every process names its image by key. `required_containers` in `main.nf` holds
+`cgas-python` always and `genesis-cg` whenever a GENESIS step is not set to a
+local install; the check there stops the run before any task starts if a name
+is missing, because a missing name would leave `container` null and run the
+task outside Singularity with no error.
 
 ## Recipes
 

@@ -43,10 +43,12 @@ process GENESIS_SETUP {
     label 'analysis'
     tag  "${sequence_id}"
 
-    // Local install when julia_exe is supplied, container otherwise. Verified
+    // The published genesis-cg image (docs/containers.tsv), unless the config
+    // EXPLICITLY sets params.julia_exe - only then does a local install run.
+    // main.nf checks at launch that the local settings come as a set. Verified
     // in Nextflow 25.10.2: a null container runs natively even with
     // singularity.enabled = true.
-    container { params.julia_exe ? null : params.container_genesis }
+    container { params.julia_exe ? null : params.containers['genesis-cg'] }
 
     // Everything that varies per arm travels IN the tuple. Declaring cgas_pdb
     // and pfm as separate inputs made them broadcast value channels, so every
@@ -71,16 +73,9 @@ process GENESIS_SETUP {
     // The same oligo appears in several arms, so the arm goes in the filename.
     // Sanitised because arm labels contain ':' (e.g. "structure:6CT9").
     prefix = "${sequence_id}_${arm.replaceAll(/[^A-Za-z0-9._-]/, '_')}"
-    if (params.genesis_cg_tool == null) {
-        error "params.genesis_cg_tool is not set: path to the genesis_cg_tool " +
-              "checkout (ships with GENESIS >1.7 under src/analysis/cg_tools)."
-    }
-    if (params.julia_exe == null && params.container_genesis == null) {
-        error "GENESIS_SETUP needs Julia. Set params.julia_exe to a local julia " +
-              "binary, or params.container_genesis to an image that provides " +
-              "julia and genesis_cg_tool. Neither is set."
-    }
-    def tool = params.genesis_cg_tool
+    // Local mode: the checkout named in the config. Container mode: the
+    // image's own copy, pinned by the recipe (genesis-cg.def).
+    def tool = params.julia_exe ? params.genesis_cg_tool : '/opt/genesis_cg_tool'
     // aa_2_cg.jl takes a positional PDB and reads mmCIF only with --mmCIF.
     // prepare_structures.py writes .wt.cif, so an mmCIF reaching the
     // prepared_structures sheet is the expected case, not an edge one.
@@ -89,7 +84,7 @@ process GENESIS_SETUP {
     // The scripts carry a `#!/usr/bin/env julia` shebang, which needs julia on
     // PATH and ignores --project. Calling julia explicitly removes both
     // problems; inside a container the shebang is used as before.
-    def jl_project = params.julia_project ?: tool
+    def jl_project = (params.julia_exe && params.julia_project) ? params.julia_project : tool
     def jl = params.julia_exe ? "${params.julia_exe} --project=${jl_project}" : ''
     // A task-local depot goes FIRST, always. Julia writes new precompilation
     // caches to the first depot and reads from the rest, and inside the
@@ -107,7 +102,9 @@ process GENESIS_SETUP {
     // "$PWD/.julia-depot:/opt/julia-depot"; with a local julia and no
     // params.julia_depot it becomes "$PWD/.julia-depot:", whose trailing colon
     // is Julia's own notation for "then the default depots".
-    def depot_tail = params.julia_depot ?: '\${JULIA_DEPOT_PATH:-}'
+    // julia_depot is a local-install setting; the image brings its own depot.
+    def depot_tail = (params.julia_exe && params.julia_depot) ?
+        params.julia_depot : '\${JULIA_DEPOT_PATH:-}'
     def jl_env = "export JULIA_DEPOT_PATH=\"\$PWD/.julia-depot:${depot_tail}\"" +
                  "\n    export JULIA_PROJECT='${jl_project}'"
     def jl_version = params.julia_exe ? params.julia_exe : 'julia'

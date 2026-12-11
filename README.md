@@ -60,10 +60,11 @@ Until then, supply `--occupancy` and `--null_occupancy` directly.
 
 ## Before the first run
 
-1. **Set `params.container_python`.** It has no default. Container tags could
-   not be verified when this was written, so none is asserted. Pull an image
-   with `python3`, `numpy`, `pandas` and `matplotlib`, pin it to an exact tag
-   or digest, and set it. Never `:latest`.
+1. **Nothing to set for images.** Every process runs in a published image
+   named in `docs/containers.tsv` (see Containers below), and the run stops
+   before any task starts if a required image is missing. A GENESIS step runs
+   from a local install **only** if your config sets `julia_exe`
+   (`GENESIS_SETUP`) or `genesis_bin` (`GENESIS_CG_RUN`).
 2. **Confirm the GPU GRES string** in the `gpu` label in `nextflow.config`.
    It is marked `# UNVERIFIED:` and is a guess at `--gres=gpu:1`. The `gpu`
    label is unused by this branch but will be wrong for the simulation tiers
@@ -271,22 +272,30 @@ queues forever or is killed, not an error that names the cause.
   own name, change the `beforeScript` and the `singularity` scope.
 ## Containers
 
-Images are published as public ORAS artifacts and looked up by name from
-`docs/containers.tsv`; no process holds an address. **Nothing is published
-yet**, so the Python processes still run natively from the pixi environment
-below.
+Every process runs in a published image looked up by name from
+`docs/containers.tsv`; no process holds an address. Pulling needs nothing but
+Singularity — no Seqera account and no token.
 
 | name | image | used by |
 | - | - | - |
-| `cgas-python` | _not built yet_ | the nine processes that run Python |
-| `genesis-cg` | _not built yet_ | `GENESIS_SETUP`, `GENESIS_CG_RUN` |
+| `cgas-python` | `oras://docker.io/bradlem9/cgas-python:5461eff619c9109f` | the nine processes that run Python |
+| `genesis-cg` | `oras://docker.io/bradlem9/genesis-cg:27b4bd21cdc49d47` | `GENESIS_SETUP`, `GENESIS_CG_RUN` |
+
+The `genesis-cg` image above predates the recipe change that added `python3`,
+which `GENESIS_SETUP` needs; until it is rebuilt and recorded, a containerised
+`GENESIS_SETUP` fails at the merge step. This table is updated from
+`docs/containers.tsv` after each build.
+
+**Local installs are off unless set.** `julia_exe` (with `genesis_cg_tool`)
+runs `GENESIS_SETUP` locally; `genesis_bin` runs `GENESIS_CG_RUN` locally. With
+neither set, both use `genesis-cg`. `julia_depot`, `julia_project` or
+`genesis_cg_tool` without `julia_exe` is refused, not ignored. The Python
+processes have no local mode. The old `container_python` / `container_genesis`
+params are refused if set.
 
 One third-party image is used directly rather than built here:
 `docker://rosettacommons/rosetta:serial`, by the gap-closing step in
 `rosetta_gaps/`. Its tag is mutable; see `docs/containers.md`.
-
-Pulling a published image needs nothing but Singularity — no Seqera account and
-no token. See `docs/containers.md` for the recipes and what each image holds.
 
 ## Environment
 

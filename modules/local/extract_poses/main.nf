@@ -10,7 +10,7 @@ process EXTRACT_POSES {
     label 'analysis'
     tag  "${sequence_id}/${arm}"
 
-    container params.container_python
+    container params.containers['cgas-python']
 
     input:
     tuple val(arm), val(sequence_id), val(replicates), path(trajectories),

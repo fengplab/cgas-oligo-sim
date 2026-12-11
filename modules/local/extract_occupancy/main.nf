@@ -12,10 +12,10 @@ process EXTRACT_OCCUPANCY {
     label 'analysis'
     tag  "${sequence_id}/${arm}/rep${replicate}"
 
-    // Python, not GENESIS - so this follows container_python like the other
+    // Python, not GENESIS - so this uses the cgas-python image like the other
     // analysis modules. Keying it on genesis_bin would run python natively just
     // because atdyn happens to be a local build.
-    container params.container_python
+    container params.containers['cgas-python']
 
     input:
     tuple val(sequence_id), val(lineage_id), val(arm), val(replicate),
