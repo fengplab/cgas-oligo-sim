@@ -25,8 +25,9 @@ process GENESIS_CG_RUN {
     label 'genesis'
     tag  "${sequence_id}/rep${replicate}"
 
-    // Local install when genesis_bin is supplied, container otherwise.
-    container { params.genesis_bin ? null : params.container_genesis }
+    // The published genesis-cg image (docs/containers.tsv), unless the config
+    // EXPLICITLY sets params.genesis_bin - only then does a local atdyn run.
+    container { params.genesis_bin ? null : params.containers['genesis-cg'] }
 
     // Replicate and seed come from the job matrix row, not from `each replicate`
     // and not from arithmetic here. enumerate_arms.py derives each seed from
@@ -45,11 +46,6 @@ process GENESIS_CG_RUN {
     path "versions.yml"                                 , emit: versions
 
     script:
-    if (params.genesis_bin == null && params.container_genesis == null) {
-        error "GENESIS_CG_RUN needs atdyn. Set params.genesis_bin to the bin/ " +
-              "of a local GENESIS install, or params.container_genesis to an " +
-              "image that provides atdyn. Neither is set."
-    }
     prefix = "${sequence_id}_${arm.replaceAll(/[^A-Za-z0-9._-]/, '_')}_rep${replicate}"
     // atdyn reads box_size_x/y/z only under type = PBC, and does not fail when
     // they are missing - it silently omits the box_size line from its setup log,

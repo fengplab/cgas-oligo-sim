@@ -34,6 +34,35 @@ include { BUILD_INDEX       } from './modules/local/build_index/main.nf'
 // Used only by the secondary BUILD_NULL workflow at the end of this file.
 include { BUILD_NULL_PANEL  } from './modules/local/build_null_panel/main.nf'
 
+// Containers by default; a local install ONLY where the config sets one. The
+// settings that describe a local install must therefore come as a set:
+// julia_depot or julia_project without julia_exe, or genesis_cg_tool without
+// it, would otherwise be ignored in container mode while looking as if they
+// were in force. The per-image params that predate docs/containers.tsv are
+// refused rather than ignored, for the same reason.
+def checkToolchain() {
+    def gone = ['container_python', 'container_genesis'].findAll { n -> params[n] }
+    if (gone) {
+        error "params ${gone} no longer exist: images come from " +
+              "${params.containers_tsv} (scripts/build_containers.sh writes " +
+              "it). Remove them from your config."
+    }
+    def julia_only = ['julia_depot', 'julia_project', 'genesis_cg_tool']
+        .findAll { n -> params[n] }
+    if (julia_only && !params.julia_exe) {
+        error "${julia_only} set but params.julia_exe is not. Those describe a " +
+              "local Julia install and are not used with the genesis-cg " +
+              "image, which carries its own genesis_cg_tool at " +
+              "/opt/genesis_cg_tool. Set julia_exe to run locally, or remove " +
+              "them to use the image."
+    }
+    if (params.julia_exe && !params.genesis_cg_tool) {
+        error "params.julia_exe is set (local GENESIS_SETUP) but " +
+              "params.genesis_cg_tool is not: the local run needs the path to " +
+              "the genesis_cg_tool checkout."
+    }
+}
+
 def requireParam(name, value, hint) {
     if (value == null) {
         error "params.${name} is required. ${hint}"
@@ -55,14 +84,16 @@ workflow {
 
     main:
 
+    checkToolchain()
+
     // Images from docs/containers.tsv that processes in this workflow use. A
     // name missing from the TSV would leave `container` null and run the task
     // outside Singularity without any error, so stop before any task starts.
-    //
-    // Empty while every process still uses params.container_python /
-    // params.container_genesis, which are null and run natively. A name goes in
-    // here in the same change that switches a process to a built image.
-    def required_containers = []
+    // genesis-cg is required unless BOTH GENESIS processes are set to local
+    // installs in the config; the Python processes have no local mode.
+    def genesis_local = params.julia_exe && params.genesis_bin
+    def required_containers = ['cgas-python'] +
+        ((params.oligos && !genesis_local) ? ['genesis-cg'] : [])
     def missing_containers = required_containers.findAll { n -> !params.containers[n] }
     if (missing_containers) {
         error "No published image for ${missing_containers} in ${params.containers_tsv} " +
@@ -509,7 +540,8 @@ workflow BUILD_NULL {
 
     main:
 
-    def required_containers = []
+    checkToolchain()
+    def required_containers = ['cgas-python']
     def missing_containers = required_containers.findAll { n -> !params.containers[n] }
     if (missing_containers) {
         error "No published image for ${missing_containers} in ${params.containers_tsv} " +

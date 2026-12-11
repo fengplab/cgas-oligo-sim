@@ -9,7 +9,7 @@
 process CROSS_ARM_REPORT {
     label 'render'
 
-    container params.container_python
+    container params.containers['cgas-python']
 
     input:
     val site_specs

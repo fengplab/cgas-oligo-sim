@@ -10,7 +10,7 @@
 process ENUMERATE_ARMS {
     label 'analysis'
 
-    container params.container_python
+    container params.containers['cgas-python']
 
     input:
     path panel

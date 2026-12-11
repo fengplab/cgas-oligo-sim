@@ -2,7 +2,7 @@ process CLUSTER_POSES {
     label 'cluster'
     tag  "${site_id}"
 
-    container params.container_python
+    container params.containers['cgas-python']
 
     input:
     tuple val(sequence_id), val(site_id), path(npz)

@@ -20,36 +20,33 @@ params {
     // with mode 'copy' - links into BeeGFS are broken when read from there.
     outdir            = '/home/bradlem9/isilon/cGAS/cgas-oligo-sim'
 
-    // genesis_cg_tool checkout (ships with GENESIS >1.7 under
-    // src/analysis/cg_tools).
-    genesis_cg_tool   = null
+    // ---- Images ----
+    // Every process runs in a published image named in docs/containers.tsv.
+    // There is nothing to set here for that; scripts/build_containers.sh
+    // writes the file.
 
-    // Container images you have pulled and verified. Pin to an exact tag or
-    // digest, never :latest. Leave a container null and supply the matching
-    // local path below instead; set per tool, whichever you have.
-    container_python  = null   // python3 + numpy, pandas, matplotlib
-    container_genesis = null   // atdyn + julia + genesis_cg_tool
+    // ---- Local GENESIS toolchain: leave these null to use the images ----
+    // Set ONLY to run a GENESIS step from a local install instead of the
+    // genesis-cg image. Each is checked at task start, so a wrong path fails
+    // the first task rather than 34,000 of them.
 
-    // ---- Local toolchain, used only where the container above is null ----
-    // Each is checked at task start, so a wrong path fails the first task
-    // rather than 34,000 of them.
-
-    // GENESIS install bin/, holding atdyn and the analysis tools. Built with
+    // GENESIS_CG_RUN: GENESIS install bin/, holding atdyn. Built with
     // --disable-mpi, so atdyn is serial + OpenMP.
-    genesis_bin       = '/home/bradlem9/bradlem9/cgas-oligo-sim/opt/genesis-2.2.0-archv3/bin'
+    genesis_bin       = null
+    // genesis_bin    = '/home/bradlem9/bradlem9/cgas-oligo-sim/opt/genesis-2.2.0-archv3/bin'
 
-    // Julia that runs the genesis_cg_tool scripts. Called explicitly rather
-    // than through the scripts' shebang, so julia need not be on PATH.
-    julia_exe         = '/home/bradlem9/bradlem9/cgas-oligo-sim/opt/julia-1.10.14/bin/julia'
-
-    // Package depot. MUST be on BeeGFS - it is written under locks. KEEP THE
-    // TRAILING COLON: without it Julia loads only this depot and not its own
-    // bundled resources.
-    julia_depot       = '/home/bradlem9/bradlem9/cgas-oligo-sim/.julia:'
-
-    // Pinned Julia environment holding ArgParse, i.e. the directory with the
-    // Project.toml and Manifest.toml. Defaults to genesis_cg_tool if unset.
-    julia_project     = null
+    // GENESIS_SETUP: a local Julia, called explicitly rather than through the
+    // scripts' shebang. Setting it REQUIRES genesis_cg_tool; julia_depot and
+    // julia_project are optional and only valid with it - the run refuses
+    // any of the three without julia_exe, rather than ignore them.
+    julia_exe         = null
+    // julia_exe      = '/home/bradlem9/bradlem9/cgas-oligo-sim/opt/julia-1.10.14/bin/julia'
+    genesis_cg_tool   = null   // local genesis_cg_tool checkout
+    // Package depot. MUST be on BeeGFS - written under locks. KEEP THE
+    // TRAILING COLON: without it Julia loads only this depot.
+    julia_depot       = null
+    // julia_depot    = '/home/bradlem9/bradlem9/cgas-oligo-sim/.julia:'
+    julia_project     = null   // defaults to genesis_cg_tool
 
     // Only needed when vendor_js = true.
     js_bundle         = null

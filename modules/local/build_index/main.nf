@@ -1,7 +1,7 @@
 process BUILD_INDEX {
     label 'render'
 
-    container params.container_python
+    container params.containers['cgas-python']
 
     input:
     path sites
