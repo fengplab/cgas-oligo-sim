@@ -41,7 +41,7 @@ process ENUMERATE_ARMS {
         --partners '${params.partners ?: ''}' \\
         --replicates ${params.cg_replicates} \\
         --shuffles ${params.null_shuffles} \\
-        --null-replicates ${params.null_replicates} \\
+        --null-replicates ${params.null_replicates ?: params.cg_replicates} \\
         ${mb_opt} \\
         --seed ${params.seed} \\
         --out-jobs jobs.tsv \\
@@ -96,6 +96,17 @@ process ENUMERATE_ARMS {
             for (r = 1; r <= reps; r++)
                 printf "baseline|%s|obs|r%d\\tbaseline\\tfree\\t\\t\\t%s\\t1\\t%s\\tobserved\\t0\\t%d\\t%d\\n",
                        \$1, r, s, \$1, r, 1000 + NR * 100 + r
+        }' >> jobs.tsv
+
+    # Null rows, in the real script's shape, so a stub run exercises the null
+    # half of the matrix: shuffle k of every oligo, null_replicates each.
+    data_lines ${panel} | awk -F'\t' -v s="\$struct0" \\
+            -v sh=${params.null_shuffles} -v reps=${params.null_replicates ?: params.cg_replicates} '
+        NR > 1 && \$1 != "" {
+            for (k = 1; k <= sh; k++)
+                for (r = 1; r <= reps; r++)
+                    printf "baseline|%s|null%d|r%d\\tbaseline\\tfree\\t\\t\\t%s\\t1\\t%s\\tnull\\t%d\\t%d\\t%d\\n",
+                           \$1, k, r, s, \$1, k, r, 500000 + NR * 10000 + k * 100 + r
         }' >> jobs.tsv
 
     if [ "\$(wc -l < jobs.tsv)" -lt 2 ]; then

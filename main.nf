@@ -16,9 +16,12 @@
  *                         and params.contacts are required instead, which is the
  *                         visualisation-only path.
  *
- * Still external by design: the null panel (params.null_occupancy, with
- * BUILD_NULL_PANEL reachable as the optional -entry BUILD_NULL) and the pose
- * ensembles (params.poses). See README 'Not implemented'.
+ * The matched null is simulated in the same run: BUILD_NULL_PANEL shuffles
+ * each oligo, the shuffles run through the same setup, simulation and
+ * extraction as <sequence_id>__sh<k>, and ASSEMBLE_NULL turns them into one
+ * null table per arm for CALL_SITES. params.null_occupancy, when set, replaces
+ * that in-run null for every arm and the shuffle simulations are not run.
+ * Still external: the pose ensembles (params.poses) in the no-oligos path.
  */
 
 include { ENUMERATE_ARMS    } from './modules/local/enumerate_arms/main.nf'
@@ -31,8 +34,16 @@ include { CROSS_ARM_REPORT  } from './modules/local/cross_arm_report/main.nf'
 include { CLUSTER_POSES     } from './modules/local/cluster_poses/main.nf'
 include { MAKE_FIGURES      } from './modules/local/make_figures/main.nf'
 include { BUILD_INDEX       } from './modules/local/build_index/main.nf'
-// Used only by the secondary BUILD_NULL workflow at the end of this file.
 include { BUILD_NULL_PANEL  } from './modules/local/build_null_panel/main.nf'
+include { ASSEMBLE_NULL     } from './modules/local/assemble_null/main.nf'
+
+// Shuffled copies run under <sequence_id>__sh<k> (bin/shuffle_panel.py, SEP).
+// Real ids containing the separator are refused at launch, so this test cannot
+// misfile an oligo as a shuffle. A function, because strict syntax allows no
+// top-level variable.
+def isNullSim(id) {
+    return id.toString().contains('__sh')
+}
 
 // Containers by default; a local install ONLY where the config sets one. The
 // settings that describe a local install must therefore come as a set:
@@ -146,14 +157,32 @@ workflow {
         error "params.simulate_only needs params.oligos: with no oligos " +
               "there is nothing to simulate."
     }
+    // The null replicate count defaults to the observed one. The threshold is
+    // a percentile of per-position MEANS over replicates; with fewer null
+    // replicates those means are noisier, the null spreads, and its 90th
+    // percentile rises - a conservative bias that grows as R_null falls.
+    if (params.null_replicates != null && params.null_replicates < 1) {
+        error "params.null_replicates must be >= 1, or null to match " +
+              "params.cg_replicates; got ${params.null_replicates}."
+    }
+    if (params.null_replicates != null && params.null_replicates != params.cg_replicates) {
+        log.warn "null_replicates (${params.null_replicates}) differs from " +
+                 "cg_replicates (${params.cg_replicates}). Observed and null " +
+                 "means then carry different replicate noise, which biases " +
+                 "the threshold. Leave null_replicates unset to match them."
+    }
+    if (params.oligos && params.null_occupancy) {
+        log.warn "params.null_occupancy is set: it is used as the null for " +
+                 "EVERY arm and the in-run shuffle simulations are skipped. " +
+                 "Unset it to simulate the matched null in this run."
+    }
     if (!params.simulate_only) {
-        requireParam('null_occupancy', params.null_occupancy,
-                     'Long-format TSV of the matched shuffle null. The ' +
-                     'occupancy threshold is defined against it, so it is ' +
-                     'not optional. BUILD_NULL_PANEL is unimplemented, so ' +
-                     'supply it directly. To run the simulations before a ' +
-                     'null exists, pass --simulate_only.')
         if (!params.oligos) {
+            requireParam('null_occupancy', params.null_occupancy,
+                         'Long-format TSV of the matched shuffle null: ' +
+                         'sequence_id, shuffle_id, replicate, position, ' +
+                         'dwell_frac. Without params.oligos nothing in the ' +
+                         'run simulates it.')
             requireParam('poses', params.poses,
                          'Samplesheet TSV: sequence_id, site_id, npz_path. ' +
                          'Required only when params.oligos is unset, because ' +
@@ -203,19 +232,30 @@ workflow {
             ch_motifs
         )
 
-        // One row per trajectory. The null half of the matrix is filtered out
-        // here rather than never generated, so the matrix stays the single
-        // description of the campaign and the null can be switched on later by
-        // relaxing this filter alone.
+        // One row per trajectory. A null row names the ORIGINAL oligo plus a
+        // shuffle number; it is renamed here to the shuffled copy's id, so
+        // every step from setup to extraction treats it as one more sequence
+        // with its own FASTA, topology and files. With an external
+        // null_occupancy the null rows are dropped instead.
         ch_jobs = ENUMERATE_ARMS.out.jobs
             .splitCsv(header: true, sep: '\t')
-            .filter { row -> row.panel == 'observed' }
+            .filter { row -> row.panel == 'observed' || !params.null_occupancy }
+            .map { row ->
+                row.panel == 'null'
+                    ? row + [sequence_id: "${row.sequence_id}__sh${row.shuffle}".toString()]
+                    : row
+            }
 
         // ---- inputs addressed by identity, never by file order ----
         ch_oligos = channel.fromPath(params.oligos, checkIfExists: true)
             .splitCsv(header: true, sep: '\t')
             .map { row ->
                 requireCols(row, ['sequence_id', 'fasta'], 'oligos samplesheet')
+                if (isNullSim(row.sequence_id)) {
+                    error "oligos samplesheet: sequence_id '${row.sequence_id}' " +
+                          "contains '__sh', which names a shuffled copy in " +
+                          "the null panel. Rename the oligo."
+                }
                 def fa = file(row.fasta, checkIfExists: true)
                 checkOligoFasta(row.sequence_id, fa)
                 tuple(row.sequence_id,
@@ -252,6 +292,25 @@ workflow {
                 tuple(row.structure_id, file(row.pdb, checkIfExists: true), flex)
             }
 
+        // ---- matched null: shuffled copies, run as sequences in their own right ----
+        // One task per oligo; every arm simulates the same shuffles.
+        if (!params.null_occupancy) {
+            BUILD_NULL_PANEL(ch_oligos.map { seq, _lineage, fa -> tuple(seq, fa) })
+            ch_null_sheets = BUILD_NULL_PANEL.out.sheet.collect()
+            ch_null_oligos = BUILD_NULL_PANEL.out.sheet
+                .splitCsv(header: true, sep: '\t')
+                .map { row ->
+                    requireCols(row, ['sequence_id', 'sim_id', 'fasta'], 'null panel sheet')
+                    tuple(row.sim_id, row.sequence_id, file(row.fasta, checkIfExists: true))
+                }
+            ch_null_vers = BUILD_NULL_PANEL.out.versions
+        } else {
+            ch_null_sheets = channel.empty()
+            ch_null_oligos = channel.empty()
+            ch_null_vers   = channel.empty()
+        }
+        ch_oligos_all = ch_oligos.mix(ch_null_oligos)
+
         ch_pfms = params.motif_pfms
             ? channel.fromPath(params.motif_pfms, checkIfExists: true)
                 .splitCsv(header: true, sep: '\t')
@@ -279,10 +338,10 @@ workflow {
                          "build. Pass --multibasin false to stop generating it."
             }
 
-        ch_jobs_obs = ch_jobs_split.single
+        ch_jobs_run = ch_jobs_split.single
 
         // ---- setup runs once per (oligo, arm), not per replicate ----
-        ch_setup_keys = ch_jobs_obs
+        ch_setup_keys = ch_jobs_run
             .map { r -> tuple(r.sequence_id, r.arm, r.mode, r.motif, r.structures) }
             .unique()
 
@@ -291,7 +350,7 @@ workflow {
         // pairing per key and drop the rest.
         ch_setup = ch_setup_keys
             .map { seq, arm, mode, motif, struct -> tuple(seq, arm, mode, motif, struct) }
-            .combine(ch_oligos, by: 0)
+            .combine(ch_oligos_all, by: 0)
             .map { seq, arm, mode, motif, struct, lineage, fasta ->
                 tuple(struct, seq, arm, mode, motif, lineage, fasta)
             }
@@ -348,7 +407,7 @@ workflow {
                 tuple([seq, arm], lineage, top, gro, topdir)
             }
             .combine(
-                ch_jobs_obs.map { r -> tuple([r.sequence_id, r.arm], r.replicate, r.seed) },
+                ch_jobs_run.map { r -> tuple([r.sequence_id, r.arm], r.replicate, r.seed) },
                 by: 0
             )
             .map { key, lineage, top, gro, topdir, replicate, seed ->
@@ -377,14 +436,35 @@ workflow {
         // across arms, so one pooled table would average different force
         // fields and inflate replicate_frac toward 1. The single combined
         // report is assembled afterwards by CROSS_ARM_REPORT.
-        ch_occ_by_arm = EXTRACT_OCCUPANCY.out.occupancy
+        ch_occ_split = EXTRACT_OCCUPANCY.out.occupancy
+            .branch { seq, _arm, _f ->
+                null_sim: isNullSim(seq)
+                observed: true
+            }
+        ch_occ_by_arm = ch_occ_split.observed
             .map { _seq, arm, f -> tuple(arm, f) }
             .groupTuple()
+
+        // The null, per arm: a threshold learned under one force field does not
+        // transfer to another. ASSEMBLE_NULL refuses an incomplete null.
+        if (!params.null_occupancy) {
+            ASSEMBLE_NULL(
+                ch_occ_split.null_sim.map { _seq, arm, f -> tuple(arm, f) }.groupTuple(),
+                ch_null_sheets,
+                params.null_replicates ?: params.cg_replicates
+            )
+            ch_null_by_arm = ASSEMBLE_NULL.out.null_occupancy
+            ch_null_vers   = ch_null_vers.mix(ASSEMBLE_NULL.out.versions)
+        } else {
+            ch_null_by_arm = channel.empty()
+        }
 
         // Contacts are not arm-partitioned downstream (cluster_poses reads one
         // table keyed by sequence_id and site_id), so they are pooled, with the
         // arm retained as a column in the file itself.
+        // Shuffles are a threshold, not a result: their contacts stay out.
         ch_contacts = EXTRACT_OCCUPANCY.out.contacts
+            .filter { seq, _arm, _f -> !isNullSim(seq) }
             .map { _seq, _arm, f -> f }
             .collectFile(name: 'contacts_all.tsv', keepHeader: true, skip: 1,
                          sort: true, storeDir: "${params.outdir}/occupancy")
@@ -395,13 +475,14 @@ workflow {
             .mix(GENESIS_SETUP.out.versions)
             .mix(GENESIS_CG_RUN.out.versions)
             .mix(EXTRACT_OCCUPANCY.out.versions)
+            .mix(ch_null_vers)
 
         // Every replicate in the job matrix must reach an occupancy table.
         // The joins above are combine(by:), which drop a key instead of
         // failing; a lost replicate would leave an arm silently thinner than
         // its declared replicate count, and replicate_frac would be computed
         // against the wrong denominator.
-        ch_jobs_obs.count()
+        ch_jobs_run.count()
             .combine(EXTRACT_OCCUPANCY.out.occupancy.count())
             .subscribe { expected, got ->
                 if (got != expected) {
@@ -415,7 +496,7 @@ workflow {
         // --occupancy run read. Published in both modes: in simulate_only it
         // is the deliverable, in a full run it is the record of what was
         // called against.
-        EXTRACT_OCCUPANCY.out.occupancy
+        ch_occ_split.observed
             .map { _seq, arm, f ->
                 tuple("occupancy_${arm.replaceAll(/[^A-Za-z0-9._-]/, '_')}.tsv", f)
             }
@@ -438,6 +519,7 @@ workflow {
         ch_occ_by_arm = channel.fromPath(params.occupancy, checkIfExists: true)
             .map { f -> tuple('external', [f]) }
         ch_contacts   = channel.fromPath(params.contacts, checkIfExists: true)
+        ch_null_by_arm  = channel.empty()
         ch_sim_versions = channel.empty()
     }
 
@@ -449,11 +531,17 @@ workflow {
             .collectFile(name: 'versions.yml', storeDir: "${params.outdir}/pipeline_info")
     } else {
 
-        ch_null = channel.fromPath(params.null_occupancy, checkIfExists: true)
+        // Each arm with its own null. An external null_occupancy serves every
+        // arm; otherwise the in-run null is joined on the arm, and a mismatch
+        // - an arm with occupancy but no null, or the reverse - fails the run
+        // rather than dropping that arm.
+        ch_call_in = params.null_occupancy
+            ? ch_occ_by_arm.combine(channel.fromPath(params.null_occupancy, checkIfExists: true))
+            : ch_occ_by_arm.join(ch_null_by_arm, failOnMismatch: true, failOnDuplicate: true)
 
         // Called once for both paths: a process may be invoked only once per
         // workflow, so this cannot sit inside either branch.
-        CALL_SITES(ch_occ_by_arm, ch_null.first())
+        CALL_SITES(ch_call_in)
 
         if (params.oligos) {
 
@@ -462,6 +550,7 @@ workflow {
             // and the replicate labels travel with them so the pairing is explicit
             // rather than positional.
             ch_traj_grouped = GENESIS_CG_RUN.out.traj
+                .filter { seq, _lineage, _arm, _replicate, _dcd -> !isNullSim(seq) }
                 .map { seq, _lineage, arm, replicate, dcd ->
                     tuple(tuple(arm, seq), replicate, dcd)
                 }
@@ -552,65 +641,4 @@ workflow {
             .mix(BUILD_INDEX.out.versions)
             .collectFile(name: 'versions.yml', storeDir: "${params.outdir}/pipeline_info")
     }
-}
-
-// ---------------------------------------------------------------------------
-// Secondary workflow. NOT part of the default run; entered explicitly:
-//
-//     nextflow run main.nf -entry BUILD_NULL -profile slurm \
-//         --null_panel_sheet <sheet.tsv> --outdir <dir>
-//
-// BUILD_NULL_PANEL is unimplemented: its script block raises. It lives here
-// rather than as a module nothing includes, because an orphan module drifts -
-// nothing lints it, nothing stubs it, and the shuffle decision recorded in its
-// header is invisible from the workflow it belongs to. The stub block works, so
-// -stub-run exercises the wiring even while the real script refuses.
-//
-// The default run still requires params.null_occupancy. Nothing here feeds
-// CALL_SITES: how the null panel joins the occupancy comparison is a
-// scientific-logic decision, not a plumbing one, and inventing the coupling
-// now would settle it by accident.
-// ---------------------------------------------------------------------------
-workflow BUILD_NULL {
-
-    main:
-
-    checkToolchain()
-    def required_containers = ['cgas-python']
-    def missing_containers = required_containers.findAll { n -> !params.containers[n] }
-    if (missing_containers) {
-        error "No published image for ${missing_containers} in ${params.containers_tsv} " +
-              "(build and record it with scripts/build_containers.sh)"
-    }
-
-    requireParam('outdir', params.outdir,
-                 'Publish directory on NFS, so results open from the laptop.')
-    requireParam('null_panel_sheet', params.null_panel_sheet,
-                 'TSV with columns sequence_id, fasta: one FASTA per oligo to ' +
-                 'shuffle. Same shape as params.prepared_structures, which is ' +
-                 'structure_id, pdb.')
-
-    ch_panel = channel.fromPath(params.null_panel_sheet, checkIfExists: true)
-        .splitCsv(header: true, sep: '\t')
-        .map { row ->
-            // Fail on the row, not later on a null path: a missing column here
-            // would otherwise reach the process as a null and be reported as a
-            // staging error with no mention of the samplesheet.
-            if (!row.sequence_id?.trim()) {
-                error "null_panel_sheet: a row has no sequence_id: ${row}"
-            }
-            if (!row.fasta?.trim()) {
-                error "null_panel_sheet: ${row.sequence_id} has no fasta path."
-            }
-            tuple(row.sequence_id.trim(), file(row.fasta.trim(), checkIfExists: true))
-        }
-
-    BUILD_NULL_PANEL(ch_panel)
-
-    BUILD_NULL_PANEL.out.versions
-        .collectFile(name: 'versions.yml',
-                     storeDir: "${params.outdir}/pipeline_info")
-
-    emit:
-    null_occupancy = BUILD_NULL_PANEL.out.null_occupancy
 }

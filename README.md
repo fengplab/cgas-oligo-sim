@@ -17,44 +17,44 @@ is not part of this tree.
 | `MAKE_FIGURES` | implemented (figures 1, 2, 5), tested |
 | `BUILD_INDEX` | implemented, tested |
 | `CG_FREE_ASSOC` | **stub only** |
-| `BUILD_NULL_PANEL` | **stub only** |
+| `BUILD_NULL_PANEL`, `ASSEMBLE_NULL` | implemented: matched mononucleotide-shuffle null, simulated in the run; tested on synthetic fixtures and stub runs |
 | Figure 4 (fold geometry) | not implemented - needs bend-angle output from the CG tier |
 | Figure 6 (ChIP overlay) | not implemented - needs the ChIP dataset |
 
 ### Not implemented, and why
 
-`CG_FREE_ASSOC` and `BUILD_NULL_PANEL` raise an error if run. Both depend on
-open scientific decisions, and neither command will be written from memory:
+`CG_FREE_ASSOC` raises an error if run. The truncated and full-length
+constructs cannot share a potential, so the choice of an IDR-capable engine
+for the full-length construct is an open decision and its command will not be
+written from memory.
 
-- **CG engine.** GENESIS (AICG2+ / 3SPN.2C), CafeMol, COFFEE, or an
-  IDR-capable model if the full-length construct is used. The truncated and
-  full-length constructs cannot share a potential, so they are separate
-  experiments with separate nulls.
-- **Shuffle method.** Mononucleotide vs dinucleotide-preserving, and which
-  algorithm. The sequence-preference test is only interpretable if this is
-  chosen deliberately: a preference that survives a dinucleotide-preserving
-  shuffle is evidence of base readout; one that does not is mechanics.
+### The matched null
 
-The shuffle method **has** since been decided: mononucleotide, recorded with
-its rationale and its limitation in the header of
-`modules/local/build_null_panel/main.nf`. The process itself is still
-unwritten.
+Each oligo is shuffled `null_shuffles` times (mononucleotide: composition kept,
+arrangement randomised; seeded per oligo and shuffle, so raising the count
+keeps the existing shuffles). The shuffles run in **every arm**, through the
+same setup, simulation and extraction as the oligos, under the id
+`<sequence_id>__sh<k>`; an oligo id containing `__sh` is refused. Per arm,
+`ASSEMBLE_NULL` turns them into `assemble_null/null_occupancy_<arm>.tsv`
+(`sequence_id, shuffle_id, replicate, position, dwell_frac`, keyed on the
+original oligo), refusing if any shuffle lacks a replicate, and `CALL_SITES`
+thresholds that arm against it. Shuffles never enter the observed occupancy
+tables, contacts, poses or figures.
 
-`BUILD_NULL_PANEL` is reachable as an optional secondary workflow rather than
-sitting as a module nothing includes:
+The mononucleotide decision, its rationale and its limitation (it also changes
+dinucleotide steps, which 3SPN.2C reads as DNA shape) are recorded in the
+header of `modules/local/build_null_panel/main.nf`.
 
-```bash
-nextflow run main.nf -entry BUILD_NULL -profile slurm \
-    --null_panel_sheet <sheet.tsv> --outdir <dir>   # sequence_id, fasta
-```
+`null_replicates` defaults to `cg_replicates`. The threshold is a percentile of
+per-position **means**, so a null with fewer replicates is noisier, wider, and
+its percentile higher; a mismatched value is allowed with a warning.
 
-It refuses until the process is written, and `-stub-run` of that entry works,
-so the wiring is exercised meanwhile. The default run is unaffected and still
-requires `--null_occupancy`. Nothing feeds the result into `CALL_SITES` yet:
-how the null joins the occupancy comparison is a scientific decision, and
-wiring it now would settle that by accident.
+**Cost.** `cg_replicates x (1 + null_shuffles)` simulations per oligo per arm:
+100 x 101 = 10,100 at the defaults, so 202,000 per arm for 20 oligos. Choose
+`cg_replicates` from a pilot first (below, *Choosing the replicate count*).
 
-Until then, supply `--occupancy` and `--null_occupancy` directly.
+`--null_occupancy <tsv>` replaces the in-run null for **every** arm and skips
+the shuffle simulations; without `--oligos` it is required.
 
 ---
 
@@ -211,11 +211,10 @@ head -20 work/<hash>/.command.run   # expect -p, --ntasks, --cpus-per-task, --me
 
 ### First real run: simulations only
 
-A full run needs `--null_occupancy` and `--rmsd_cutoff`, and both come from
-simulations: the null is the occupancy of shuffled oligos, and the cutoff is
-chosen from real poses. `--simulate_only` runs the arm matrix through
-`GENESIS_SETUP`, `GENESIS_CG_RUN` and `EXTRACT_OCCUPANCY` and stops, needing
-neither.
+A full run needs `--rmsd_cutoff`, which is chosen from real poses.
+`--simulate_only` runs the arm matrix - oligos and their shuffles - through
+`GENESIS_SETUP`, `GENESIS_CG_RUN` and `EXTRACT_OCCUPANCY`, assembles the null
+per arm, and stops.
 
 Published under `--outdir`:
 
@@ -225,14 +224,41 @@ Published under `--outdir`:
 | `genesis_cg_run/` | trajectories and GENESIS logs, one per replicate |
 | `extract_occupancy/` | per-replicate occupancy, contacts, orientation |
 | `occupancy/occupancy_<arm>.tsv` | one long-format table per arm: `sequence_id, replicate, position, dwell_frac` |
-| `occupancy/contacts_all.tsv` | contacts pooled across arms, arm kept as a column |
+| `occupancy/contacts_all.tsv` | contacts pooled across arms, arm kept as a column (oligos only) |
+| `build_null_panel/` | per-oligo shuffle sheet and the shuffled FASTAs |
+| `assemble_null/null_occupancy_<arm>.tsv` | the matched null for that arm |
+
+`genesis_cg_run/` and `extract_occupancy/` hold shuffle runs too, as
+`<sequence_id>__sh<k>_*`. Trajectories are published for every run, so their
+volume on NFS scales with the full run count above.
 
 Later, run the same command **without** `--simulate_only`, with
-`--null_occupancy`, `--rmsd_cutoff` and `-resume`. Every setup, simulation and
+`--rmsd_cutoff` and `-resume`. Every setup, simulation and
 extraction task is reused from the work directory; only site calling, poses,
 clustering and the report run. This needs the same work directory and
 unchanged inputs: change a parameter that a simulation task reads and that
 task reruns.
+
+### Choosing the replicate count
+
+Run one oligo in one arm with more replicates than you expect to need
+(`--simulate_only --cg_replicates 50 --null_shuffles 20`), then profile it:
+
+```bash
+python3 bin/replicate_pilot.py \
+    --occupancy <outdir>/occupancy/occupancy_baseline.tsv \
+    --null-occupancy <outdir>/assemble_null/null_occupancy_baseline.tsv \
+    --grid 5,10,20,30,40,50 --seed 1 --out-dir <dir>
+```
+
+`replicate_pilot_by_R.tsv` gives, per replicate count R: the observed
+standard error per position, the share of the null's spread that is
+replicate noise rather than real differences between shuffles, the threshold
+and its spread over subsamples, and how well calls at R agree with calls at
+the full count. `replicate_pilot_variance.tsv` gives the variance components
+and the R at which the noise share falls to 10% and 5% (reference marks, not
+a recommendation). The script's `--help` states its limits; the main one is
+that call agreement is optimistic as R approaches the count that ran.
 
 ### Running this on a different cluster
 

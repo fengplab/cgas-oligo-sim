@@ -387,5 +387,110 @@ if python3 bin/check_flexible_itp.py --itp tests/out/flex/flex_good.itp \
 fi
 echo "check_flexible_itp: pass, and all five failure modes refused"
 
+# ---- null panel: shuffle_panel.py ----
+rm -rf tests/out/null && mkdir -p tests/out/null
+printf '>nt1\nACGTTGCAACGGTTACGATCGATCGGCTAGCTAGGATCCATGCAAGTC\n' > tests/out/null/nt1.fa
+python3 bin/shuffle_panel.py --fasta tests/out/null/nt1.fa --sequence-id nt1 --shuffles 8 \
+    --seed 42 --out-dir tests/out/null/a --out-sheet tests/out/null/a.tsv >/dev/null
+python3 bin/shuffle_panel.py --fasta tests/out/null/nt1.fa --sequence-id nt1 --shuffles 5 \
+    --seed 42 --out-dir tests/out/null/b --out-sheet tests/out/null/b.tsv >/dev/null
+python3 - <<'PYCHK'
+import collections, csv, pathlib
+orig = "ACGTTGCAACGGTTACGATCGATCGGCTAGCTAGGATCCATGCAAGTC"
+def seqs(d):
+    out = {}
+    for f in sorted(pathlib.Path(d).glob("*.fa")):
+        lines = f.read_text().splitlines()
+        assert len(lines) == 2 and lines[0] == ">" + f.stem, f"{f}: not one record, one line"
+        out[f.stem] = lines[1]
+    return out
+a, b = seqs("tests/out/null/a"), seqs("tests/out/null/b")
+assert len(a) == 8 and len(b) == 5, (len(a), len(b))
+for k, s in a.items():
+    assert collections.Counter(s) == collections.Counter(orig), f"{k}: composition changed"
+    assert s != orig, f"{k}: identical to the original"
+assert len(set(a.values())) == 8, "shuffles are not distinct"
+for k in b:
+    assert a[k] == b[k], f"{k}: changed when the shuffle count changed"
+rows = list(csv.DictReader(open("tests/out/null/a.tsv"), delimiter="\t"))
+assert [r["sim_id"] for r in rows] == [f"nt1__sh{k}" for k in range(1, 9)]
+PYCHK
+printf '>hp\nAAAAAAAAAAAAAAAAAAAA\n' > tests/out/null/hp.fa
+if python3 bin/shuffle_panel.py --fasta tests/out/null/hp.fa --sequence-id hp --shuffles 2 \
+        --seed 1 --out-dir tests/out/null/hp --out-sheet tests/out/null/hp.tsv >/dev/null 2>&1; then
+    echo "FAIL: a homopolymer (one arrangement) was shuffled"; exit 1
+fi
+printf '>x__sh1\nACGTACGTAC\n' > tests/out/null/bad.fa
+if python3 bin/shuffle_panel.py --fasta tests/out/null/bad.fa --sequence-id x__sh1 --shuffles 2 \
+        --seed 1 --out-dir tests/out/null/bad --out-sheet tests/out/null/bad.tsv >/dev/null 2>&1; then
+    echo "FAIL: a sequence_id containing the shuffle separator was accepted"; exit 1
+fi
+if python3 bin/shuffle_panel.py --fasta tests/out/null/nt1.fa --sequence-id other --shuffles 2 \
+        --seed 1 --out-dir tests/out/null/mm --out-sheet tests/out/null/mm.tsv >/dev/null 2>&1; then
+    echo "FAIL: a FASTA header that does not match the sequence_id was accepted"; exit 1
+fi
+echo "shuffle_panel: composition, distinctness, stable-under-count pass; 3 refusals"
+
+# ---- null panel: assemble_null.py ----
+python3 - <<'PYMK'
+for k in range(1, 9):
+    for r in (1, 2, 3):
+        with open(f"tests/out/null/occ_sh{k}_r{r}.tsv", "w") as fh:
+            fh.write("sequence_id\tarm\treplicate\tposition\tdwell_frac\n")
+            for p in range(1, 49):
+                fh.write(f"nt1__sh{k}\tbaseline\t{r}\t{p}\t0.{k}{r}\n")
+PYMK
+python3 bin/assemble_null.py --arm baseline --panel-sheets tests/out/null/a.tsv \
+    --occupancy tests/out/null/occ_sh*_r*.tsv --replicates 3 --out tests/out/null/null.tsv >/dev/null
+[ "$(head -1 tests/out/null/null.tsv)" = "$(printf 'sequence_id\tshuffle_id\treplicate\tposition\tdwell_frac')" ] \
+    || { echo "FAIL: assemble_null header"; exit 1; }
+[ "$(($(wc -l < tests/out/null/null.tsv) - 1))" -eq $((8 * 3 * 48)) ] \
+    || { echo "FAIL: assemble_null row count"; exit 1; }
+awk -F'\t' 'NR > 1 && $1 != "nt1" { bad = 1 } END { exit bad }' tests/out/null/null.tsv \
+    || { echo "FAIL: null rows not keyed on the original oligo"; exit 1; }
+if python3 bin/assemble_null.py --arm baseline --panel-sheets tests/out/null/a.tsv \
+        --occupancy $(ls tests/out/null/occ_sh*_r*.tsv | grep -v occ_sh5_r2) --replicates 3 \
+        --out tests/out/null/x.tsv >/dev/null 2>&1; then
+    echo "FAIL: a null missing one replicate was accepted"; exit 1
+fi
+if python3 bin/assemble_null.py --arm other --panel-sheets tests/out/null/a.tsv \
+        --occupancy tests/out/null/occ_sh*_r*.tsv --replicates 3 --out tests/out/null/x.tsv >/dev/null 2>&1; then
+    echo "FAIL: another arm's null was accepted"; exit 1
+fi
+if python3 bin/assemble_null.py --arm baseline --panel-sheets tests/out/null/a.tsv \
+        --occupancy tests/out/null/occ_sh*_r*.tsv tests/out/null/occ_sh1_r1.tsv --replicates 3 \
+        --out tests/out/null/x.tsv >/dev/null 2>&1; then
+    echo "FAIL: a replicate passed twice was accepted"; exit 1
+fi
+[ ! -e tests/out/null/x.tsv ] || { echo "FAIL: a refused null still wrote output"; exit 1; }
+echo "assemble_null: format pass; missing, wrong-arm and duplicate replicates refused"
+
+# ---- replicate_pilot.py against known variance components ----
+python3 tests/make_pilot_fixture.py --out-obs tests/out/null/pilot_obs.tsv \
+    --out-null tests/out/null/pilot_null.tsv --within 0.01 --between 0.0025
+python3 bin/replicate_pilot.py --occupancy tests/out/null/pilot_obs.tsv \
+    --null-occupancy tests/out/null/pilot_null.tsv --bootstrap 50 --seed 1 \
+    --out-dir tests/out/null/pilot >/dev/null
+python3 - <<'PYCHK'
+import pandas as pd
+v = pd.read_csv("tests/out/null/pilot/replicate_pilot_variance.tsv", sep="\t").iloc[0]
+r = pd.read_csv("tests/out/null/pilot/replicate_pilot_by_R.tsv", sep="\t")
+# Truth: within 0.01, between 0.0025 -> R_10% = 36, R_5% = 76. Tolerances are
+# the sampling error of 100 shuffles x 60 positions, not slack for a wrong formula.
+assert abs(v.within_null / 0.01 - 1) < 0.05, v.within_null
+assert abs(v.between_null / 0.0025 - 1) < 0.15, v.between_null
+assert 30 < v.R_noise_share_10pct < 43, v.R_noise_share_10pct
+assert 64 < v.R_noise_share_5pct < 90, v.R_noise_share_5pct
+assert (r.obs_se_median.diff().dropna() < 0).all(), "SE must fall with R"
+assert (r.null_noise_share.diff().dropna() < 0).all(), "noise share must fall with R"
+assert r.call_jaccard_mean.iloc[-1] == 1.0 and r.at_r_max.iloc[-1]
+PYCHK
+if python3 bin/replicate_pilot.py --occupancy tests/out/null/pilot_obs.tsv \
+        --null-occupancy tests/out/null/pilot_null.tsv --grid 5,60 --seed 1 \
+        --out-dir tests/out/null/pilot_x >/dev/null 2>&1; then
+    echo "FAIL: a grid beyond the replicates that ran was accepted"; exit 1
+fi
+echo "replicate_pilot: recovers the known variance components; grid overrun refused"
+
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
