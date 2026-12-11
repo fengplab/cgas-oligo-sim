@@ -31,12 +31,15 @@ import pandas as pd
 DEFAULT_MAX_LEN = 12
 
 
+from strict_tsv import read_tsv  # noqa: E402  (beside this script)
+
+
 def die(msg: str) -> None:
     sys.exit(f"find_gaps: {msg}")
 
 
 def read_sheet(path: Path) -> pd.DataFrame:
-    df = pd.read_csv(path, sep="\t", comment="#", dtype=str).fillna("")
+    df = read_tsv(str(path), "structures samplesheet")
     df.columns = [c.strip() for c in df.columns]
     for col in ("structure_id", "chain", "cif_path"):
         if col not in df.columns:

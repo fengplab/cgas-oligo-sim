@@ -48,6 +48,30 @@ is "DNA chain not reported" "$(awk -F'\t' 'NR>1 && $3=="B"' "$T/gaps.tsv" | wc -
 is "terminal runs marked ineligible" \
    "$(awk -F'\t' 'NR>1 && $14!="internal" && $15=="yes"' "$T/gaps.tsv" | wc -l | tr -d ' ')" 0
 
+echo
+echo "== hand-edited samplesheets: a stray tab is refused, not misread =="
+# One extra tab on a row makes pandas use the first column as a row index and
+# shift every value right: structure_id reads as the PDB ID, cif_path as the
+# revert value. It was caught on 6CT9 only because "auto" is not a file. A
+# commented row must be skipped, and a row with FEWER fields (an old sheet
+# without the newer trailing columns) must still read.
+awk 'NR==1' "$T/structures.tsv" | sed 's/$/\tflexible_auth/' > "$T/s_tabs_ok.tsv"
+awk 'NR>1' "$T/structures.tsv" | sed 's/^/#/' >> "$T/s_tabs_ok.tsv"
+awk 'NR>1' "$T/structures.tsv" >> "$T/s_tabs_ok.tsv"
+sed '$ s/$/\t\t/' "$T/s_tabs_ok.tsv" > "$T/s_tabs_bad.tsv"
+python3 "$RG/bin/find_gaps.py" --samplesheet "$T/s_tabs_ok.tsv" \
+    --out "$T/gaps_tabs.tsv" > /dev/null 2>&1
+is "commented row skipped, short row read" \
+   "$(( $(wc -l < "$T/gaps_tabs.tsv") - 1 ))" 4
+dies python3 "$RG/bin/find_gaps.py" --samplesheet "$T/s_tabs_bad.tsv" \
+    --out "$T/gaps_tabs_bad.tsv"
+python3 "$RG/bin/find_gaps.py" --samplesheet "$T/s_tabs_bad.tsv" \
+    --out "$T/gaps_tabs_bad.tsv" > "$T/tabs_bad.log" 2>&1 || true
+has "refusal names the line and both counts" "fields but the header" \
+    "$T/tabs_bad.log"
+is "rosetta_gaps and pipeline copies of strict_tsv.py identical" \
+   "$(cmp -s "$RG/bin/strict_tsv.py" "$REPO/bin/strict_tsv.py" && echo same)" same
+
 python3 - "$T" <<'PY'
 import sys, gemmi
 from pathlib import Path
@@ -324,6 +348,12 @@ is "flexible_seq covers the 12 residues" \
    "$(awk -F'\t' 'NR==2 {print length($5)}' "$PS")" 12
 is "and is their sequence" "$(awk -F'\t' 'NR==2 {print $5}' "$PS")" \
    "MMSTVWYACDEF"
+
+# The same stray tab on the structures sheet prepare_structures reads.
+sed '$ s/$/\t/' "$T/s_flex.tsv" > "$T/s_flex_tab.tsv"
+dies python3 "$REPO/bin/prepare_structures.py" \
+    --samplesheet "$T/s_flex_tab.tsv" --reference "$T/reference.fasta" \
+    --out-dir "$T/prep_flex_tab"
 
 # A value that disagrees with the spans promote.py recorded is refused.
 sed 's/104-115$/104-114/' "$T/s_flex.tsv" > "$T/s_flex_bad.tsv"

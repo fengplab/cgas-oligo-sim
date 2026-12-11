@@ -107,6 +107,32 @@ fi
 echo "  OK rejected"
 
 echo
+echo "--- enumerate_arms: commented and shifted structures rows ---"
+# A '#' row in structures.tsv used to arrive as a structure literally named
+# "#S9", whose jobs then vanished at the join with prepared_structures. A row
+# with one extra tab would shift every column right.
+printf 'structure_id\tpdb_id\n#S9\tOLD\nS1\tX\n' > tests/out/arm_structures_c.tsv
+printf 'name\nrank1\n' > tests/out/arm_panel1.tsv
+python3 bin/enumerate_arms.py --panel tests/out/arm_panel1.tsv \
+    --structures tests/out/arm_structures_c.tsv --partners TFAM \
+    --replicates 1 --shuffles 1 --null-replicates 1 \
+    --out-jobs tests/out/jobs_c.tsv --out-arms tests/out/arms_c.tsv \
+    --out-summary tests/out/arms_c.json > /dev/null
+if grep -q '#S9' tests/out/jobs_c.tsv; then
+    echo "FAIL: a commented structures row became a structure"; exit 1
+fi
+printf 'structure_id\tpdb_id\nS1\tX\t\n' > tests/out/arm_structures_t.tsv
+if python3 bin/enumerate_arms.py --panel tests/out/arm_panel1.tsv \
+        --structures tests/out/arm_structures_t.tsv --partners TFAM \
+        --replicates 1 --shuffles 1 --null-replicates 1 \
+        --out-jobs tests/out/jobs_t.tsv --out-arms tests/out/arms_t.tsv \
+        --out-summary tests/out/arms_t.json > /dev/null 2>&1; then
+    echo "FAIL: a structures row with an extra tab was accepted"; exit 1
+fi
+cmp -s bin/strict_tsv.py rosetta_gaps/bin/strict_tsv.py \
+    || { echo "FAIL: the two copies of strict_tsv.py differ"; exit 1; }
+echo "enumerate_arms: commented row skipped, stray tab refused"
+
 echo "--- enumerate_arms: PWMcos arms appear ONLY when motifs are passed ---"
 printf 'name\nrank1\nrank2\nrank3\n' > tests/out/arm_panel.tsv
 printf 'structure_id\nS1\nS2\n' > tests/out/arm_structures2.tsv

@@ -43,7 +43,11 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
-def read_ids(path: str, cols: tuple[str, ...], what: str) -> list[str]:
+from strict_tsv import read_tsv  # noqa: E402  (bin/, beside this script)
+
+
+def read_ids(path: str, cols: tuple[str, ...], what: str,
+             comment: bool = False) -> list[str]:
     """IDs from the first of `cols` the file actually has.
 
     The panel is read from build_panel.py's metadata, whose key is
@@ -51,7 +55,12 @@ def read_ids(path: str, cols: tuple[str, ...], what: str) -> list[str]:
     one identifier runs the length of the pipeline. A bare one-column list
     headed `name` is also accepted for a hand-written panel.
     """
-    df = pd.read_csv(path, sep="\t", dtype=str)
+    # read_tsv skips '#' rows - a disabled structure used to arrive here as
+    # a structure literally named "#cgas_..." and its jobs then vanished at
+    # the join with prepared_structures - and refuses a row with a stray
+    # extra tab, which would otherwise shift every column.
+    df = read_tsv(path, f"{what} sheet", comment=comment)
+    df = df.replace("", pd.NA)
     col = next((c for c in cols if c in df.columns), None)
     if col is None:
         die(f"{path} has none of the expected column(s) {list(cols)} "
@@ -103,7 +112,8 @@ def main() -> None:
             die(f"{name} must be >= 1, got {v}")
 
     oligos = read_ids(args.panel, ("sequence_id", "name"), "oligos")
-    structures = read_ids(args.structures, ("structure_id",), "structures")
+    structures = read_ids(args.structures, ("structure_id",), "structures",
+                          comment=True)
     motifs = read_ids(args.motifs, ("family",), "motif families") if args.motifs else []
     partners = [p.strip() for p in args.partners.split(",") if p.strip()]
     if len(set(partners)) != len(partners):
