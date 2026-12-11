@@ -41,7 +41,10 @@ include { BUILD_NULL_PANEL  } from './modules/local/build_null_panel/main.nf'
 // were in force. The per-image params that predate docs/containers.tsv are
 // refused rather than ignored, for the same reason.
 def checkToolchain() {
-    def gone = ['container_python', 'container_genesis'].findAll { n -> params[n] }
+    // containsKey, not params[n]: reading an undeclared param makes Nextflow
+    // warn "Access to undefined parameter" on every run, set or not.
+    def gone = ['container_python', 'container_genesis']
+        .findAll { n -> params.containsKey(n) && params[n] }
     if (gone) {
         error "params ${gone} no longer exist: images come from " +
               "${params.containers_tsv} (scripts/build_containers.sh writes " +
