@@ -107,6 +107,63 @@ fi
 echo "  OK rejected"
 
 echo
+echo "--- prepare_sequences: one record per oligo FASTA for --oligos ---"
+# build_dna.jl concatenates every record in the file it is given, so a
+# multi-record FASTA would become one duplex of all oligos end to end. The
+# pipeline's --oligos sheet therefore names one file per oligo.
+mkdir -p tests/out/seq
+python3 - <<'PYF'
+import random
+random.seed(7)
+seqs = {"rank1": "".join(random.choice("ACGT") for _ in range(60)),
+        "rank2": "".join(random.choice("ACGT") for _ in range(72))}
+with open("tests/out/seq/panel.fasta", "w") as fh:
+    for k, v in seqs.items():
+        fh.write(f">{k}\n{v[:40]}\n{v[40:]}\n")      # wrapped on purpose
+with open("tests/out/seq/expected.tsv", "w") as fh:
+    for k, v in seqs.items():
+        fh.write(f"{k}\t{v}\n")
+PYF
+printf 'sequence_id\tlineage_id\trole\nrank1\trank1\twt\nrank2\trank2\twt\n' \
+    > tests/out/seq/metadata.tsv
+python3 bin/prepare_sequences.py --fasta tests/out/seq/panel.fasta \
+    --metadata tests/out/seq/metadata.tsv \
+    --out-samplesheet tests/out/seq/sequences.tsv \
+    --out-lineages tests/out/seq/lineages.tsv \
+    --out-summary tests/out/seq/summary.json \
+    --out-oligos tests/out/seq/oligos.tsv --out-fasta-dir tests/out/seq/fa
+python3 - <<'PYC'
+import csv, os, sys
+rows = list(csv.DictReader(open("tests/out/seq/oligos.tsv"), delimiter="\t"))
+exp = dict(l.rstrip("\n").split("\t") for l in open("tests/out/seq/expected.tsv"))
+assert [r["sequence_id"] for r in rows] == ["rank1", "rank2"], rows
+for r in rows:
+    assert os.path.isabs(r["fasta"]), f"relative path {r['fasta']}"
+    lines = open(r["fasta"]).read().split("\n")
+    assert lines[-1] == "" and lines.count("") == 1, f"blank line in {r['fasta']}"
+    body = lines[:-1]
+    assert len([l for l in body if l.startswith(">")]) == 1, body
+    assert body[1] == exp[r["sequence_id"]], "sequence differs from input"
+print("prepare_sequences: one record per file, single line, absolute paths, "
+      "sequences unchanged")
+PYC
+if python3 bin/prepare_sequences.py --fasta tests/out/seq/panel.fasta \
+        --metadata tests/out/seq/metadata.tsv \
+        --out-samplesheet /dev/null --out-lineages /dev/null \
+        --out-summary /dev/null --out-oligos tests/out/seq/x.tsv \
+        >/dev/null 2>&1; then
+    echo "FAIL: --out-oligos without --out-fasta-dir was accepted"; exit 1
+fi
+sed 's/^rank2/rank 2/' tests/out/seq/metadata.tsv > tests/out/seq/meta_bad.tsv
+sed 's/^>rank2/>rank 2/' tests/out/seq/panel.fasta > tests/out/seq/panel_bad.fasta
+if python3 bin/prepare_sequences.py --fasta tests/out/seq/panel_bad.fasta \
+        --metadata tests/out/seq/meta_bad.tsv \
+        --out-samplesheet /dev/null --out-lineages /dev/null \
+        --out-summary /dev/null --out-oligos tests/out/seq/x.tsv \
+        --out-fasta-dir tests/out/seq/fa_bad >/dev/null 2>&1; then
+    echo "FAIL: a sequence_id unsafe as a file name was accepted"; exit 1
+fi
+
 echo "--- enumerate_arms: commented and shifted structures rows ---"
 # A '#' row in structures.tsv used to arrive as a structure literally named
 # "#S9", whose jobs then vanished at the join with prepared_structures. A row

@@ -63,6 +63,36 @@ def checkToolchain() {
     }
 }
 
+// genesis_cg_tool's build_dna.jl reads the oligo FASTA with read_DNA_sequence,
+// which skips header lines and CONCATENATES every sequence line in the file:
+// a multi-record FASTA becomes one long duplex of every oligo end to end, with
+// no error. The same reader indexes line[1] (a blank line throws) and accepts
+// only uppercase A, C, G, T. Checked at launch, per file, so the cause is named
+// before any task runs. bin/prepare_sequences.py --out-oligos writes files
+// that pass.
+def checkOligoFasta(sid, fa) {
+    def lines = fa.readLines()
+    def nrec = lines.count { l -> l.startsWith('>') }
+    if (nrec != 1) {
+        error "oligos: ${sid}: ${fa} holds ${nrec} FASTA record(s); exactly " +
+              "one is required. build_dna.jl concatenates every record in a " +
+              "file into ONE duplex. Write one file per oligo with " +
+              "bin/prepare_sequences.py --out-oligos --out-fasta-dir."
+    }
+    if (!lines[0].startsWith('>')) {
+        error "oligos: ${sid}: ${fa} does not start with a '>' header line."
+    }
+    if (lines.any { l -> l.isEmpty() }) {
+        error "oligos: ${sid}: ${fa} contains a blank line, which build_dna.jl " +
+              "cannot read."
+    }
+    def bad = lines.findAll { l -> !l.startsWith('>') && !(l.trim() ==~ /[ACGT]+/) }
+    if (bad) {
+        error "oligos: ${sid}: ${fa} has sequence line(s) that are not " +
+              "uppercase A/C/G/T only, which build_dna.jl rejects: ${bad[0]}"
+    }
+}
+
 def requireParam(name, value, hint) {
     if (value == null) {
         error "params.${name} is required. ${hint}"
@@ -183,9 +213,11 @@ workflow {
             .splitCsv(header: true, sep: '\t')
             .map { row ->
                 requireCols(row, ['sequence_id', 'fasta'], 'oligos samplesheet')
+                def fa = file(row.fasta, checkIfExists: true)
+                checkOligoFasta(row.sequence_id, fa)
                 tuple(row.sequence_id,
                       row.lineage_id ?: row.sequence_id,
-                      file(row.fasta, checkIfExists: true))
+                      fa)
             }
 
         // flexible_* are optional, so a hand-written two-column sheet still
