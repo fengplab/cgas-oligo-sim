@@ -293,3 +293,4 @@ tests/neg*/
 containers/
 pipeline_info/
 opt/
+slurm/
