@@ -41,7 +41,9 @@
 // with no DNA parameters and no error.
 process GENESIS_SETUP {
     label 'analysis'
-    tag  "${sequence_id}"
+    // Unique per task: nextflow.config publishes top/ under a directory named
+    // from this tag, so it must name the arm as well as the oligo.
+    tag  "${sequence_id}/${arm}"
 
     // The published genesis-cg image (docs/containers.tsv), unless the config
     // EXPLICITLY sets params.julia_exe - only then does a local install run.
