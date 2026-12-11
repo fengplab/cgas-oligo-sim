@@ -29,11 +29,14 @@ From: ubuntu:24.04
     # automake is required, not optional: src/Makefile.in is not committed in
     # GENESIS, so autoconf alone yields a configure that cannot run.
     # "chown to _apt ... failed" warnings in unprivileged builds are harmless.
+    # python3: GENESIS_SETUP's merge_cg_system/check_flexible_itp (stdlib).
     apt-get update
     apt-get install -y --no-install-recommends \
         gfortran gcc make autoconf automake libopenblas-dev \
-        git curl ca-certificates
+        git curl ca-certificates python3
     rm -rf /var/lib/apt/lists/*
+    # Wave skips %test, so assert here.
+    python3 -c 'import argparse, math, sys; print(sys.version)'
 
     # ---- GENESIS
     git clone "$GENESIS_REPO" /tmp/genesis
@@ -119,6 +122,7 @@ From: ubuntu:24.04
     julia --version
     julia -e 'using ArgParse; println("ArgParse ok")'
     julia /opt/genesis_cg_tool/src/aa_2_cg.jl --help > /dev/null
+    python3 -c 'import argparse, math, sys'
 
 %labels
     org.opencontainers.image.title genesis-cg
