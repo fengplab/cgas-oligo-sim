@@ -18,9 +18,10 @@ process CALL_SITES {
     // here. Collapsing them earlier with collectFile would have meant encoding
     // the arm in a filename and parsing it back out, and the sanitised name is
     // not invertible.
+    // The null travels with the arm it was simulated under (or is the one
+    // external table, paired with every arm by main.nf).
     input:
-    tuple val(arm), path(occupancy, stageAs: 'occ/*')
-    path null_occupancy
+    tuple val(arm), path(occupancy, stageAs: 'occ/*'), path(null_occupancy, stageAs: 'null/*')
 
     // Output names carry the arm, or several arms publishing to the same
     // directory would overwrite one another.
