@@ -352,6 +352,25 @@ python3 bin/build_panel.py \
 `--mutants` is optional; without it no mutant is generated and the panel is
 the FASTA alone.
 
+Then validate it and write the two sheets the pipeline reads:
+
+```bash
+python3 bin/prepare_sequences.py \
+    --fasta oligos.fasta --metadata metadata.tsv \
+    --out-samplesheet sequences.tsv --out-lineages lineages.tsv \
+    --out-summary sequences.json \
+    --out-oligos oligos.tsv --out-fasta-dir oligo_fasta
+```
+
+- `--panel` takes **`metadata.tsv`** (keyed on `sequence_id`), not
+  `panel.json`, which is `build_panel.py`'s run summary.
+- `--oligos` takes **`oligos.tsv`**: `sequence_id, lineage_id, fasta`, one
+  FASTA file per oligo. It must be one per file: genesis_cg_tool's
+  `build_dna.jl` concatenates every record in the file it reads, so a
+  multi-record FASTA silently becomes one duplex of all oligos end to end.
+  `main.nf` refuses, at launch, a file with more than one record, a blank
+  line, or anything but uppercase ACGT.
+
 ### FASTA header
 
 The oligo name is the first token; the rest is annotation.

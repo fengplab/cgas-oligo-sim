@@ -73,6 +73,13 @@ process ENUMERATE_ARMS {
     # processes execute, not that the channels line up.
     printf 'job_id\\tarm\\tmode\\tpartner\\tmotif\\tstructures\\tbasins\\tsequence_id\\tpanel\\tshuffle\\treplicate\\tseed\\n' > jobs.tsv
 
+    # The real script reads the panel as build_panel.py's metadata TSV, keyed
+    # on sequence_id (or a hand-written one-column list headed name). Check the
+    # header here too, so a stub run catches a wrong --panel - panel.json, say
+    # - instead of turning its lines into oligo ids.
+    head -1 ${panel} | tr '\\t' '\\n' | grep -qxE 'sequence_id|name' || {
+        echo "ERROR: ${panel} has no sequence_id (or name) column; --panel is build_panel.py's metadata TSV" >&2; exit 1; }
+
     struct0=\$(awk -F'\\t' 'NR==2 {print \$1}' ${structures})
     if [ -z "\$struct0" ]; then
         echo "ERROR: ${structures} has no data row" >&2; exit 1

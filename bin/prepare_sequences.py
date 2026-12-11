@@ -16,6 +16,16 @@ convention, and are checked against the sequence length. Positions emitted for
 the oligo itself elsewhere in this pipeline are 1-based sequence indices; the
 two are never mixed without an explicit conversion.
 
+One FASTA per oligo (--out-oligos, --out-fasta-dir)
+---------------------------------------------------
+The pipeline's --oligos sheet names one FASTA FILE per oligo, because
+genesis_cg_tool's build_dna.jl (read_DNA_sequence) skips header lines and
+CONCATENATES every sequence line in the file it is given: a multi-record FASTA
+would silently become one long duplex made of every oligo end to end. The same
+reader crashes on a blank line and rejects anything but uppercase ACGT. This
+script writes each validated sequence as a one-record, single-line, uppercase
+file and the sheet that names them, with absolute paths.
+
 Oligo length is free to vary between sequences. Within one lineage, members are
 expected to share a length (a substitution panel); an indel that changes length
 is allowed but flagged, because it silently breaks positional comparison across
@@ -25,7 +35,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+from pathlib import Path
 
 import pandas as pd
 from Bio import SeqIO
@@ -39,6 +51,37 @@ IUPAC_DNA = set("ACGT")
 def die(msg: str) -> None:
     sys.stderr.write(f"ERROR: {msg}\n")
     sys.exit(1)
+
+
+SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def write_oligo_fastas(df: pd.DataFrame, fasta_dir: Path, sheet: Path) -> None:
+    """One file per oligo, written whole, then the sheet that names them."""
+    bad = [s for s in df["sequence_id"] if not SAFE_ID.match(str(s))]
+    if bad:
+        die(f"sequence_id(s) unsafe as file names: {bad[:5]}. Use letters, "
+            "digits and . _ - only.")
+    fasta_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for _, r in df.iterrows():
+        sid, seq = r["sequence_id"], r["sequence"]
+        # Validated as uppercase ACGT above; asserted again at the point of
+        # writing, because build_dna.jl's check is the next one to see it.
+        if not re.fullmatch(r"[ACGT]+", seq):
+            die(f"{sid}: refusing to write a non-ACGT sequence")
+        path = fasta_dir / f"{sid}.fa"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(f">{sid}\n{seq}\n")
+        tmp.replace(path)
+        rows.append({"sequence_id": sid, "lineage_id": r["lineage_id"],
+                     "fasta": str(path.resolve())})
+    out = pd.DataFrame(rows, columns=["sequence_id", "lineage_id", "fasta"])
+    tmp = sheet.with_name(sheet.name + ".tmp")
+    out.to_csv(tmp, sep="\t", index=False)
+    tmp.replace(sheet)
+    print(f"[prepare_sequences] wrote {len(out)} one-record FASTA(s) to "
+          f"{fasta_dir} and {sheet} (pass as --oligos)")
 
 
 def main() -> None:
@@ -58,7 +101,17 @@ def main() -> None:
     ap.add_argument("--out-samplesheet", required=True)
     ap.add_argument("--out-lineages", required=True)
     ap.add_argument("--out-summary", required=True)
+    ap.add_argument("--out-oligos",
+                    help="TSV for the pipeline's --oligos: sequence_id, "
+                         "lineage_id, fasta (absolute path, one record per "
+                         "file). Needs --out-fasta-dir.")
+    ap.add_argument("--out-fasta-dir",
+                    help="directory for the one-record FASTA files named in "
+                         "--out-oligos")
     args = ap.parse_args()
+    if bool(args.out_oligos) != bool(args.out_fasta_dir):
+        die("--out-oligos and --out-fasta-dir go together: the sheet names "
+            "files in that directory")
 
     records = {r.id: str(r.seq).upper() for r in SeqIO.parse(args.fasta, "fasta")}
     if not records:
@@ -185,6 +238,9 @@ def main() -> None:
         if un:
             die("--require-coords is set but these lineage(s) have no WT genomic "
                 "coordinates: " + ", ".join(un))
+
+    if args.out_oligos:
+        write_oligo_fastas(df, Path(args.out_fasta_dir), Path(args.out_oligos))
 
     df.to_csv(args.out_samplesheet, sep="\t", index=False)
     lineages.to_csv(args.out_lineages, sep="\t", index=False)
