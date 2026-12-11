@@ -308,6 +308,9 @@ def flexible_beads(cif_path: Path, keep: list[str],
     return beads, bead, "".join(seq)
 
 
+from strict_tsv import read_tsv  # noqa: E402  (bin/, beside this script)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -334,8 +337,7 @@ def main() -> None:
     # comment="#" so a samplesheet can carry its own provenance: which PDB
     # entry each row is, what was verified, and why a row is disabled. A
     # structure choice that is not written down beside the row gets lost.
-    ss = pd.read_csv(args.samplesheet, sep="\t", dtype=str,
-                     comment="#").fillna("")
+    ss = read_tsv(args.samplesheet, "structures samplesheet")
     ss = ss[ss["structure_id"].astype(str).str.strip() != ""]
     if ss.empty:
         die(f"{args.samplesheet} has no active rows (every row commented out?)")
