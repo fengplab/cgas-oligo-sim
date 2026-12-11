@@ -77,20 +77,26 @@ process ENUMERATE_ARMS {
     # on sequence_id (or a hand-written one-column list headed name). Check the
     # header here too, so a stub run catches a wrong --panel - panel.json, say
     # - instead of turning its lines into oligo ids.
-    head -1 ${panel} | tr '\\t' '\\n' | grep -qxE 'sequence_id|name' || {
+    # Hand-edited sheets carry '#' comment rows and blank lines; the real script
+    # (bin/strict_tsv.py) skips both, so the stub must too. Reading the raw
+    # file made a disabled row '#cgas_...' the stub's structure, which matched
+    # nothing in prepared_structures and lost every arm at the join.
+    data_lines() { grep -v -e '^#' -e '^[[:space:]]*\$' "\$1"; }
+
+    data_lines ${panel} | head -1 | tr '\\t' '\\n' | grep -qxE 'sequence_id|name' || {
         echo "ERROR: ${panel} has no sequence_id (or name) column; --panel is build_panel.py's metadata TSV" >&2; exit 1; }
 
-    struct0=\$(awk -F'\\t' 'NR==2 {print \$1}' ${structures})
+    struct0=\$(data_lines ${structures} | awk -F'\\t' 'NR==2 {print \$1}')
     if [ -z "\$struct0" ]; then
         echo "ERROR: ${structures} has no data row" >&2; exit 1
     fi
 
-    awk -F'\\t' -v s="\$struct0" -v reps=${params.cg_replicates} '
+    data_lines ${panel} | awk -F'\\t' -v s="\$struct0" -v reps=${params.cg_replicates} '
         NR > 1 && \$1 != "" {
             for (r = 1; r <= reps; r++)
                 printf "baseline|%s|obs|r%d\\tbaseline\\tfree\\t\\t\\t%s\\t1\\t%s\\tobserved\\t0\\t%d\\t%d\\n",
                        \$1, r, s, \$1, r, 1000 + NR * 100 + r
-        }' ${panel} >> jobs.tsv
+        }' >> jobs.tsv
 
     if [ "\$(wc -l < jobs.tsv)" -lt 2 ]; then
         echo "ERROR: stub produced no job rows from ${panel}" >&2; exit 1
