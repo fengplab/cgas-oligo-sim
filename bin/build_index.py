@@ -18,7 +18,13 @@ import os
 
 import pandas as pd
 
-CDN = "https://3Dmol.org/build/3Dmol-min.js"
+# Pinned, not the 3Dmol.org build URL: that one tracks development and can
+# change under a published report without the page changing, which the
+# library's own documentation warns about and recommends this fix for.
+# 3.0.0 was checked against this file's exact calls (createViewer, addModel,
+# setStyle with a prop:'b' gradient, addStyle, zoomTo) in headless Chrome:
+# identical rendering to 2.5.5, no errors. See tests/run_tests.sh.
+CDN = "https://cdn.jsdelivr.net/npm/3dmol@3.0.0/build/3Dmol-min.js"
 
 CSS = """
 :root { color-scheme: light; }

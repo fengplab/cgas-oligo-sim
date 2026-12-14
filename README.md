@@ -260,6 +260,58 @@ clustering and the report run. This needs the same work directory and
 unchanged inputs: change a parameter that a simulation task reads and that
 task reruns.
 
+### DNA shape: what the sequence alone predicts
+
+`scripts/run_dna_shape.sh` reports the intrinsic curvature and bendability of
+each oligo from 3SPN.2C, with no simulation and no protein. It characterises
+H0 - that a positional preference is explained by sequence-dependent mechanics
+rather than base readout - and predicts no binding.
+
+```bash
+bash scripts/run_dna_shape.sh \
+    --fasta-dir data/panel_fasta \
+    --publish-dir /path/on/nfs \
+    --setup-dir /path/on/nfs/<run>/genesis_setup      # optional: reuse builds
+```
+
+Each oligo is built once with `build_dna.jl -C -t 1` (~26 s, ~0.8 GB).
+Anything already built by `GENESIS_SETUP` is reused rather than rebuilt. A
+full panel is ~9 minutes, past what a login node should carry, so the script
+refuses more than `--max-login-builds` (3) outside Slurm; submit it with
+`sbatch` using the standard header for a whole panel.
+
+Outputs land in `<publish-dir>/dna_shape/`:
+
+| File | What it holds |
+| - | - |
+| `dna_shape_index.html` | the gallery: every oligo, sortable, open this first |
+| `dna_shape_summary.tsv` | one row per oligo |
+| `dna_shape_per_bp.tsv` | one row per base pair |
+| `oligos/<id>_shape.html` | rotatable 3D model, coloured by curvature or bendability |
+| `oligos/<id>_shape.pdb` | the model, with both values in the B-factor column |
+
+Two curvature numbers per oligo, because they can disagree: **net bend** is
+the direction change from one end to the other, so it measures how *coherent*
+the bending is, while **total bend** adds up every per-base-pair bend
+regardless of direction. A high total with a low net is a wavy oligo that ends
+up straight. On test sequences, A-tracts phased at ~10.5 bp gave a net bend of
+58.6 deg against 11.5 deg for the same bases shuffled, while their totals were
+975 and 1017.
+
+Bendability is the DS-DP-DS angle force constant from the topology; lower is
+floppier. The summary also counts A-tracts (runs of A.T base pairs with no TpA
+step) and scores how well they are phased with the helical repeat, which is
+the mechanism most likely to make an oligo intrinsically curved.
+
+Per-base-pair bend is unbiased but grainy: a `.gro` stores 0.01 A coordinates,
+which costs +/-0.23 deg per base pair, so small differences between
+neighbouring base pairs are not meaningful. The whole-oligo numbers average
+this out.
+
+The 3D pages carry their own copy of `assets/3Dmol-3.0.0.min.js`, so they open
+from a mounted share with no network. The script checks its SHA-256 before
+using it.
+
 ### Choosing the replicate count
 
 Run one oligo in one arm with more replicates than you expect to need
