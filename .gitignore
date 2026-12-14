@@ -231,6 +231,7 @@ __marimo__/
 # Root-anchored on purpose: an unanchored "work/" would also match any
 # work/ directory nested under tests/examples/, which must stay tracked.
 /work/
+/work_dna_shape/
 /.nextflow*
 # Images and blobs are gigabytes and are rebuilt, not versioned. The recipes
 # that build them are the opposite: they are the only record of how an image
