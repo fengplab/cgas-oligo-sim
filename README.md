@@ -274,11 +274,26 @@ bash scripts/run_dna_shape.sh \
     --setup-dir /path/on/nfs/<run>/genesis_setup      # optional: reuse builds
 ```
 
-Each oligo is built once with `build_dna.jl -C -t 1` (~26 s, ~0.8 GB).
-Anything already built by `GENESIS_SETUP` is reused rather than rebuilt. A
-full panel is ~9 minutes, past what a login node should carry, so the script
-refuses more than `--max-login-builds` (3) outside Slurm; submit it with
-`sbatch` using the standard header for a whole panel.
+Each oligo is built once with `build_dna.jl -C -t 1`. Measured on a 60-mer:
+**25.9 s wall, 841 MB peak, 95-98% of one core** per oligo, then 0.5 s and
+39 MB to analyse 20 of them. Anything already built by `GENESIS_SETUP` is
+reused rather than rebuilt.
+
+A full panel is therefore about 9 minutes of sequential building, past what a
+login node should carry, so the script refuses more than
+`--max-login-builds` (3) outside Slurm. Submit the whole panel instead:
+
+```bash
+sbatch scripts/submit_dna_shape.sh --fasta-dir ... --publish-dir ...
+```
+
+`scripts/submit_dna_shape.sh` requests **1 task, 1 CPU, 2 GB, partition
+`defq`, and no time limit**, and pins `JULIA_NUM_THREADS`,
+`OPENBLAS_NUM_THREADS` and `OMP_NUM_THREADS` to 1 so nothing oversubscribes
+the single allocated core. Its header comments record where each number came
+from. On another cluster, change the partition and `--mail-user`, and check
+that the partition's `DefaultTime` covers the run - see *Running this on a
+different cluster*.
 
 Outputs land in `<publish-dir>/dna_shape/`:
 
