@@ -318,6 +318,18 @@ if python3 "$REPO/bin/prepare_structures.py" --samplesheet "$T/s_repaired.tsv" \
 import json,sys
 print(json.load(open('$T/prep/structure_preparation.json'))['structures'][0].get('crosscheck_agrees'))")
     is "deposited substitution record still cross-checks" "$crosscheck" "True"
+    # genesis_cg_tool reads mmCIF with its own parser (parser_cif.jl), which
+    # crashes on a blank line and needs an integer label_seq_id on every ATOM
+    # row. The promoted chain comes from a PDB-format model with no
+    # label_seq_id at all, so this is the case that broke the first real run.
+    WT="$T/prep/structures/repaired.wt.cif"
+    is "prepared mmCIF has no blank lines (genesis reader)" \
+       "$(awk '/^;/ {t = !t; next} !t && NF == 0 {n++} END {print n + 0}' "$WT")" 0
+    is "every ATOM row has an integer label_seq_id (genesis reader)" \
+       "$(python3 -c "
+import gemmi
+t = gemmi.cif.read('$WT').sole_block().find('_atom_site.', ['group_PDB', 'label_seq_id'])
+print(sum(1 for r in t if r[0] == 'ATOM' and not r[1].isdigit()))")" 0
 else
     bad "prepare_structures.py rejected the promoted file"; tail -5 "$T/prep.log"
 fi
