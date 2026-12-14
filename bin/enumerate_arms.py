@@ -74,9 +74,21 @@ def read_ids(path: str, cols: tuple[str, ...], what: str,
     return ids
 
 
+# GENESIS reads [DYNAMICS] iseed as a default Fortran integer - signed
+# 32-bit - and treats -1 as "take the seed from the restart file"
+# (src/atdyn/at_dynamics.fpp, GENESIS 7c7425ce). Nextflow carries the seed
+# `as Integer` for the same reason. So a seed must lie in 0 .. 2**31 - 1.
+SEED_MAX = 2**31 - 1
+
+
 def seed_for(global_seed: int, *parts: object) -> int:
+    """A reproducible per-job seed in 0 .. SEED_MAX.
+
+    31 bits of the hash, not 32: a 32-bit value exceeds a signed int half the
+    time, which failed the first real run at launch ("For input string").
+    """
     key = f"{global_seed}|" + "|".join(str(p) for p in parts)
-    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16)
+    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) & SEED_MAX
 
 
 def main() -> None:
@@ -167,6 +179,11 @@ def main() -> None:
         d = jobs.loc[jobs["job_id"].duplicated(), "job_id"].head().tolist()
         die(f"job_id collision, which would make jobs overwrite each "
             f"other's output: {d}")
+    bad = jobs[(jobs["seed"] < 0) | (jobs["seed"] > SEED_MAX)]
+    if not bad.empty:
+        die(f"{len(bad)} job seed(s) outside 0..{SEED_MAX}, e.g. "
+            f"{bad['seed'].head(3).tolist()}; GENESIS reads iseed as a "
+            "signed 32-bit integer")
     jobs.to_csv(args.out_jobs, sep="\t", index=False)
 
     n_obs = int((jobs.panel == "observed").sum())

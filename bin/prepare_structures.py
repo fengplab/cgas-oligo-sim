@@ -311,6 +311,73 @@ def flexible_beads(cif_path: Path, keep: list[str],
 from strict_tsv import read_tsv  # noqa: E402  (bin/, beside this script)
 
 
+def write_for_genesis(st, path: Path, sid: str) -> None:
+    """Write the prepared structure in the form genesis_cg_tool can read.
+
+    aa_2_cg.jl --mmCIF parses with its own reader (src/lib/parser_cif.jl), not
+    a general mmCIF library, and it has two requirements gemmi's default
+    output breaks. Both were reproduced against the reader at the commit the
+    genesis-cg image pins (52b13a3a):
+
+    1. No blank lines. The reader indexes the first word of every line that
+       is not a comment, so an empty line is a BoundsError ("attempt to access
+       0-element Vector{Any} at index [1]"). gemmi separates categories with
+       blank lines by default; RCSB files use '#' lines, which the reader
+       skips. misuse_hash=True writes the '#' style.
+    2. An integer label_seq_id on every ATOM row. The reader takes residue
+       boundaries from parse(Int, label_seq_id), so '.' is an ArgumentError.
+       Residues rebuilt by rosetta_gaps/promote.py come from a PDB-format model
+       and carry no label_seq_id, and after setup_entities() their entity has
+       no sequence for gemmi to align to. The sequence of residues actually
+       present is the right one here: the reader only uses the number to tell
+       residues apart, and chain breaks are caught later by geometry.
+
+    The file is written beside its final name and moved into place only after
+    both requirements are checked on the bytes written.
+    """
+    import gemmi
+
+    model = st[0]
+    for ent in st.entities:
+        if (ent.entity_type == gemmi.EntityType.Polymer
+                and not ent.full_sequence and ent.subchains):
+            ent.full_sequence = [r.name for r in
+                                 model.get_subchain(ent.subchains[0])]
+    st.assign_label_seq_id(False)
+    missing = [(ch.name, r.seqid.num, r.name) for ch in model for r in ch
+               if r.entity_type == gemmi.EntityType.Polymer
+               and r.label_seq is None]
+    if missing:
+        die(f"{sid}: {len(missing)} polymer residue(s) still have no "
+            f"label_seq_id after assignment, e.g. {missing[:5]}. "
+            "genesis_cg_tool cannot read such a file.")
+
+    tmp = path.with_name(path.name + ".tmp")
+    opts = gemmi.cif.WriteOptions()
+    opts.misuse_hash = True
+    st.make_mmcif_document().write_file(str(tmp), opts)
+
+    in_text = False
+    for n, line in enumerate(tmp.read_text().splitlines(), 1):
+        if line.startswith(";"):
+            in_text = not in_text
+            continue
+        if not in_text and not line.strip():
+            tmp.unlink()
+            die(f"{sid}: written mmCIF has a blank line at line {n}; "
+                "genesis_cg_tool's reader fails on it")
+    table = gemmi.cif.read(str(tmp)).sole_block().find(
+        "_atom_site.", ["group_PDB", "label_seq_id"])
+    bad = [row[1] for row in table
+           if row[0] == "ATOM" and not row[1].lstrip("-").isdigit()]
+    if bad:
+        tmp.unlink()
+        die(f"{sid}: {len(bad)} ATOM row(s) in the written mmCIF have a "
+            f"non-integer label_seq_id (e.g. {bad[:3]}); genesis_cg_tool's "
+            "reader fails on them")
+    tmp.replace(path)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -570,7 +637,7 @@ def main() -> None:
 
         st.setup_entities()
         cif_out = out / "structures" / f"{sid}.wt.cif"
-        st.make_mmcif_document().write_file(str(cif_out))
+        write_for_genesis(st, cif_out, sid)
 
         beads, n_beads, flex_seq = (flexible_beads(cif_out, keep, flex_ranges,
                                                    sid)

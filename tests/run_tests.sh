@@ -190,6 +190,23 @@ cmp -s bin/strict_tsv.py rosetta_gaps/bin/strict_tsv.py \
     || { echo "FAIL: the two copies of strict_tsv.py differ"; exit 1; }
 echo "enumerate_arms: commented row skipped, stray tab refused"
 
+echo "--- enumerate_arms: every seed fits GENESIS's signed 32-bit iseed ---"
+# 400 jobs: with 32-bit seeds about half would exceed 2**31 - 1, which failed
+# the first real run at launch ("For input string") and would overflow atdyn.
+python3 bin/enumerate_arms.py --panel tests/out/arm_panel1.tsv \
+    --structures tests/out/arm_structures_c.tsv \
+    --replicates 200 --shuffles 1 --null-replicates 200 \
+    --out-jobs tests/out/jobs_seed.tsv --out-arms tests/out/arms_seed.tsv \
+    --out-summary tests/out/arms_seed.json > /dev/null
+python3 - <<'PYCHK'
+import pandas as pd
+j = pd.read_csv("tests/out/jobs_seed.tsv", sep="\t")
+assert len(j) == 400, len(j)
+assert j["seed"].between(0, 2**31 - 1).all(), j["seed"].max()
+assert j["seed"].is_unique, "two jobs share a seed"
+PYCHK
+echo "enumerate_arms: 400 seeds, all within 0..2^31-1 and distinct"
+
 echo "--- enumerate_arms: PWMcos arms appear ONLY when motifs are passed ---"
 printf 'name\nrank1\nrank2\nrank3\n' > tests/out/arm_panel.tsv
 printf 'structure_id\nS1\nS2\n' > tests/out/arm_structures2.tsv
