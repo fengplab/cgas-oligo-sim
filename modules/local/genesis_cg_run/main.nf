@@ -84,6 +84,12 @@ box_size_z = ${params.cg_box_size}
               "without one cGAS can also diffuse away and never return."
     }
     def start_gap = params.cg_start_min_gap ?: params.cg_cutoffdist_ele
+    // Steps between pairlist rebuilds. A string from the command line, or 0,
+    // would otherwise go straight into the control file.
+    def nbu = params.cg_nbupdate_period.toString()
+    if (!nbu.isInteger() || nbu.toInteger() < 1) {
+        error "params.cg_nbupdate_period must be a positive integer (got: ${params.cg_nbupdate_period})"
+    }
     """
     set -euo pipefail
 
@@ -116,7 +122,7 @@ timestep       = ${params.cg_timestep}
 rstout_period  = ${params.cg_nsteps}
 crdout_period  = ${params.cg_crdout_period}
 eneout_period  = ${params.cg_crdout_period}
-nbupdate_period = 100
+nbupdate_period = ${params.cg_nbupdate_period}
 stoptr_period  = 100
 iseed          = ${seed}
 
