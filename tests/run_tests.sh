@@ -190,6 +190,67 @@ cmp -s bin/strict_tsv.py rosetta_gaps/bin/strict_tsv.py \
     || { echo "FAIL: the two copies of strict_tsv.py differ"; exit 1; }
 echo "enumerate_arms: commented row skipped, stray tab refused"
 
+echo "--- place_protein: seeded, separated, rigid starts; box check ---"
+# The first real atdyn run started with protein and DNA overlapping (CG_EXV
+# 265,394 at step 0) and segfaulted. The fixture overlaps the same way.
+mkdir -p tests/out/place
+python3 tests/make_placement_fixture.py --box 550 \
+    --out-gro tests/out/place/sys.gro --out-map tests/out/place/map.tsv
+place() {  # seed, tag
+    python3 bin/place_protein.py --gro tests/out/place/sys.gro \
+        --bead-map tests/out/place/map.tsv --box-angstrom 550 --min-gap 52 \
+        --seed "$1" --out "tests/out/place/start_$2.gro" \
+        --report "tests/out/place/rep_$2.tsv" > /dev/null
+}
+place 11 11; place 11 11b; place 12 12
+python3 - <<'PYCHK'
+import csv
+import numpy as np
+def rd(p):
+    L = open(p).read().splitlines(); n = int(L[1])
+    return np.array([[float(v) for v in l[20:].split()[:3]] for l in L[2:2 + n]]) * 10
+role = np.array([r["role"] for r in csv.DictReader(open("tests/out/place/map.tsv"), delimiter="\t")])
+a, b = rd("tests/out/place/sys.gro"), rd("tests/out/place/start_11.gro")
+for r in ("dna", "protein"):
+    da = np.linalg.norm(a[role == r][:, None] - a[role == r][None], axis=-1)
+    db = np.linalg.norm(b[role == r][:, None] - b[role == r][None], axis=-1)
+    assert np.abs(da - db).max() < 0.02, f"{r} not moved rigidly"
+P, D, L = b[role == "protein"], b[role == "dna"], 550.0
+d = P[:, None] - D[None]; d -= L * np.round(d / L)
+gap = np.linalg.norm(d, axis=-1).min()
+assert gap >= 52, f"start gap {gap:.1f} A < 52 A"
+assert np.allclose(D.mean(0), L / 2, atol=0.01), "DNA not centred"
+assert ((P >= 0) & (P <= L)).all(), "protein not inside the box"
+rep = list(csv.DictReader(open("tests/out/place/rep_11.tsv"), delimiter="\t"))[0]
+assert abs(float(rep["min_gap_angstrom"]) - gap) < 0.05, "report disagrees with the file"
+same = open("tests/out/place/start_11.gro").read() == open("tests/out/place/start_11b.gro").read()
+diff = open("tests/out/place/start_11.gro").read() != open("tests/out/place/start_12.gro").read()
+assert same, "the same seed gave a different start"
+assert diff, "different seeds gave the same start"
+PYCHK
+# A 450 A rod in a 480 A box comes within 30 A of its own copy: refuse.
+python3 tests/make_placement_fixture.py --box 480 --dna-beads 137 \
+    --out-gro tests/out/place/long.gro --out-map tests/out/place/long.tsv
+if python3 bin/place_protein.py --check-only --gro tests/out/place/long.gro \
+        --bead-map tests/out/place/long.tsv --box-angstrom 480 --min-gap 52 \
+        > /dev/null 2>&1; then
+    echo "FAIL: a box shorter than the DNA plus the gap was accepted"; exit 1
+fi
+python3 bin/place_protein.py --check-only --gro tests/out/place/sys.gro \
+    --bead-map tests/out/place/map.tsv --box-angstrom 550 --min-gap 52 > /dev/null
+if python3 bin/place_protein.py --check-only --gro tests/out/place/sys.gro \
+        --bead-map tests/out/place/map.tsv --box-angstrom 300 --min-gap 52 \
+        > /dev/null 2>&1; then
+    echo "FAIL: a .gro box line disagreeing with --box-angstrom was accepted"; exit 1
+fi
+head -n 50 tests/out/place/map.tsv > tests/out/place/short_map.tsv
+if python3 bin/place_protein.py --check-only --gro tests/out/place/sys.gro \
+        --bead-map tests/out/place/short_map.tsv --box-angstrom 550 --min-gap 52 \
+        > /dev/null 2>&1; then
+    echo "FAIL: a bead map not covering every bead was accepted"; exit 1
+fi
+echo "place_protein: gap >= 52 A under PBC, rigid, seeded; 3 refusals"
+
 echo "--- enumerate_arms: every seed fits GENESIS's signed 32-bit iseed ---"
 # 400 jobs: with 32-bit seeds about half would exceed 2**31 - 1, which failed
 # the first real run at launch ("For input string") and would overflow atdyn.

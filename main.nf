@@ -402,17 +402,25 @@ workflow {
         // ---- one task per job row, all submittable at once ----
         // Keyed on [sequence_id, arm] so a replicate can never be attached to
         // another arm's topology.
+        // The bead map travels with the system: GENESIS_CG_RUN places the
+        // protein per replicate and needs each bead's role. join, not combine:
+        // one bead map per [sequence_id, arm], and a missing one must fail
+        // rather than drop that system's replicates.
         ch_runs = GENESIS_SETUP.out.system
             .map { seq, lineage, arm, top, gro, topdir ->
                 tuple([seq, arm], lineage, top, gro, topdir)
             }
+            .join(
+                GENESIS_SETUP.out.bead_map.map { seq, arm, bm -> tuple([seq, arm], bm) },
+                failOnMismatch: true, failOnDuplicate: true
+            )
             .combine(
                 ch_jobs_run.map { r -> tuple([r.sequence_id, r.arm], r.replicate, r.seed) },
                 by: 0
             )
-            .map { key, lineage, top, gro, topdir, replicate, seed ->
+            .map { key, lineage, top, gro, topdir, bead_map, replicate, seed ->
                 tuple(key[0], lineage, key[1], replicate as Integer, seed as Integer,
-                      top, gro, topdir)
+                      top, gro, topdir, bead_map)
             }
 
         GENESIS_CG_RUN(ch_runs)
