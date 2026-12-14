@@ -30,10 +30,17 @@
 // -p/--param is not passed either: the help notes it "will OVERWRITE the
 // templated params", so it would silently replace the -t template.
 //
-// STILL UNVERIFIED, and listed in the handover:
-//   * that the tool names its outputs <output-name>_cg.itp and
-//     <output-name>_cg.gro. The whole script downstream assumes that suffix.
-//   * the hand-assembled [molecules]/[cg_ele_chain_pairs] .top below.
+// VERIFIED 2026-12-14 by running the real tools in a cloud session
+// (genesis_cg_tool 52b13a3a, Julia 1.10, ArgParse 1.2.0; atdyn built from
+// GENESIS 7c7425ce):
+//   * aa_2_cg.jl --output-name X writes X.itp / X.gro with moleculetype X; it
+//     appends "_cg" only when no name is given. So the name passed is cgas_cg.
+//     build_dna.jl -o X writes X_cg.itp / X_cg.gro, moleculetype X_cg.
+//   * atdyn reads the assembled .top, finds every ./top/ include, and runs
+//     dynamics on it - once the starting coordinates do not overlap.
+// STILL UNVERIFIED: [cg_ele_chain_pairs] 'ON 1 - 3 : 1 - 3' is accepted
+// (the run log shows ELECT energy), but whether it is the intended pairing
+// has not been checked against the manual.
 //
 // Worth knowing if DNA is ever passed through aa_2_cg.jl rather than built by
 // build_dna.jl: --3spn-param defaults to 0, which the help glosses as "no
@@ -178,7 +185,7 @@ ${idr_write}
         --force-field-protein AICG2+ \\
         --force-field-DNA 3SPN.2C \\
         --verbose \\
-        --output-name cgas 2>&1 | tee -a ${prefix}_setup.log
+        --output-name cgas_cg 2>&1 | tee -a ${prefix}_setup.log
 
     # An mmCIF read as a PDB yields no ATOM records, so the tool writes an
     # EMPTY system rather than failing - the bead map and every occupancy
@@ -213,18 +220,59 @@ ${idr_write}
         exit 1
     fi
 ${idr_check}${pwmcos_block}
+    # A NaN in a topology is a geometry the tool could not measure - e.g. a
+    # dihedral over collinear C-alpha atoms. atdyn then rejects the line with
+    # "not supported function type", which names the wrong problem; fail here
+    # with the real one.
+    for itp in cgas_cg.itp ${prefix}_dna_cg.itp; do
+        if grep -qiw 'nan' "\$itp"; then
+            echo "\$itp contains NaN parameter(s): the reference geometry could" >&2
+            echo "not be measured (collinear or coincident atoms). First lines:" >&2
+            grep -iw -m3 'nan' "\$itp" >&2
+            exit 1
+        fi
+    done
+
+    # Everything the system .top includes travels in top/, and the .top names
+    # it as ./top/<file>. atdyn resolves #include relative to the including
+    # file's directory, with no search path, and a missing include is a hard
+    # "file open error" (src/lib/fileio_gropp.fpp, open_include, GENESIS
+    # 7c7425ce). GENESIS_CG_RUN stages this list back into top/.
+    #
+    # The shared parameter files (atom types, flexible local terms, pair
+    # energies) live in the tool's param/ directory. Which ones are needed is
+    # read from the .top files the tool wrote for each molecule, so the list
+    # cannot drift from the tool's own; their order is kept, since atom types
+    # must be defined before any molecule uses them.
     mkdir -p top
     cp ${prefix}_dna_cg.itp cgas_cg.itp top/
+    params_used=\$(cat cgas_cg.top ${prefix}_dna_cg.top \\
+        | sed -n 's|^#include "\\./param/\\([^"]*\\)".*|\\1|p' | awk '!seen[\$0]++')
+    if [ -z "\$params_used" ]; then
+        echo "no ./param/ includes found in cgas_cg.top or ${prefix}_dna_cg.top;" >&2
+        echo "genesis_cg_tool's .top layout has changed - check before simulating" >&2
+        exit 1
+    fi
+    for f in \$params_used; do
+        cp "${tool}/param/\$f" top/
+    done
+    echo "parameter files: \$(echo \$params_used | tr '\\n' ' ')" | tee -a ${prefix}_setup.log
 
-    # UNVERIFIED: the combined .top is assembled here, not by the tool.
-    # [molecules] names must match [moleculetype] in each .itp, and their order
-    # must match the .gro. Chain indices follow that order: 1,2 = DNA strands,
-    # 3 = cGAS.
+    # The combined .top is assembled here, not by the tool. [molecules] names
+    # must match [moleculetype] in each .itp, and their order must match the
+    # .gro: chain indices 1,2 = DNA strands, 3 = cGAS. Verified against the
+    # tool's output (52b13a3a): with --output-name cgas_cg the protein is
+    # moleculetype "cgas_cg", and build_dna.jl -o <x> names the DNA "<x>_cg".
+    for mt in "${prefix}_dna_cg:top/${prefix}_dna_cg.itp" "cgas_cg:top/cgas_cg.itp"; do
+        name=\${mt%%:*}; itp=\${mt#*:}
+        if ! awk '/moleculetype/ {f = 1; next} f && !/^ *;/ && NF {print \$1; exit}' "\$itp" \\
+                | grep -qx "\$name"; then
+            echo "\$itp does not define moleculetype \$name, which the .top names" >&2
+            exit 1
+        fi
+    done
     {
-      echo '#include "atom_types.itp"'
-      echo '#include "flexible_local_angle.itp"'
-      echo '#include "flexible_local_dihedral.itp"'
-      echo '#include "pair_energy_MJ_96.itp"'
+      for f in \$params_used; do printf '#include "./top/%s"\\n' "\$f"; done
       echo '#include "./top/${prefix}_dna_cg.itp"'
       echo '#include "./top/cgas_cg.itp"'
       echo

@@ -35,9 +35,11 @@ process GENESIS_CG_RUN {
     // `params.seed + replicate` gave every oligo and every arm at the same
     // replicate index an IDENTICAL random stream, correlating thermal noise
     // across exactly the comparison this campaign is making.
+    // topdir goes back into top/: the system .top includes ./top/<file>, and
+    // atdyn resolves includes relative to the .top's own directory.
     input:
     tuple val(sequence_id), val(lineage_id), val(arm), val(replicate), val(seed),
-          path(top), path(gro), path(topdir)
+          path(top), path(gro), path(topdir, stageAs: 'top/*')
 
     output:
     tuple val(sequence_id), val(lineage_id), val(arm), val(replicate),
