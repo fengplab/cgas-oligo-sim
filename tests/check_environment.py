@@ -36,6 +36,21 @@ IMPORT_TO_CONDA = {
 # Packages allowed to be present without being imported anywhere.
 ALLOWED_UNUSED = {"python"}
 
+# Optional tooling: imported by one file that detects their absence and skips
+# itself, so the environment is complete without them. Keyed by the file
+# allowed to import them, because "optional" has to be a property of a
+# specific guarded import and not a blanket exemption - an unguarded import
+# of one of these anywhere else must still be reported.
+#
+# playwright and pillow drive tests/check_dna_shape_html.py, which renders a
+# generated viewer page in a browser. They are deliberately NOT in pixi.toml:
+# the cluster environment should not carry a browser, and adding them would
+# change pixi.toml's checksum and force a container rebuild for a test-only
+# dependency.
+OPTIONAL_IMPORTS = {
+    "tests/check_dna_shape_html.py": {"playwright", "pillow"},
+}
+
 # Every directory whose Python the environment has to support. rosetta_gaps is
 # included because its one-off steps run through `pixi run`, so its imports are
 # this environment's problem too.
@@ -83,7 +98,10 @@ def imported(paths: list[str]) -> dict[str, set[str]]:
                 top = match.split(".")[0]
                 if top in sys.stdlib_module_names or top in local:
                     continue
-                out.setdefault(IMPORT_TO_CONDA.get(top, top), set()).add(f)
+                name = IMPORT_TO_CONDA.get(top, top)
+                if name in OPTIONAL_IMPORTS.get(f, ()):
+                    continue
+                out.setdefault(name, set()).add(f)
     return out
 
 

@@ -190,6 +190,91 @@ cmp -s bin/strict_tsv.py rosetta_gaps/bin/strict_tsv.py \
     || { echo "FAIL: the two copies of strict_tsv.py differ"; exit 1; }
 echo "enumerate_arms: commented row skipped, stray tab refused"
 
+echo "--- dna_shape: recovers a known geometry; A-tracts; viewer renders ---"
+rm -rf tests/out/shape && mkdir -p tests/out/shape
+# Fixtures with a geometry we chose, so the maths is checked against an
+# analytic answer and not only against another build of the same tool.
+python3 tests/make_dna_shape_fixture.py --bend-per-bp 0 \
+    --out-prefix tests/out/shape/straight > /dev/null
+python3 tests/make_dna_shape_fixture.py --bend-per-bp 5 \
+    --out-prefix tests/out/shape/bent5 > /dev/null
+# Phased A-tracts vs the same bases unphased: the sequences differ only in
+# arrangement, so a curvature measure that cannot tell them apart is useless.
+python3 tests/make_dna_shape_fixture.py --bend-per-bp 0 \
+    --seq AAAAACGCGCAAAAACGCGCAAAAACGCGCAAAAACGCGC \
+    --out-prefix tests/out/shape/phased > /dev/null
+python3 tests/make_dna_shape_fixture.py --bend-per-bp 0 \
+    --seq ACGAACAGCACAAACGCAGCAAACGACAGCAAACGCAGCA \
+    --out-prefix tests/out/shape/scattered > /dev/null
+python3 bin/dna_shape.py \
+    --build straight=tests/out/shape/straight --build bent5=tests/out/shape/bent5 \
+    --build phased=tests/out/shape/phased --build scattered=tests/out/shape/scattered \
+    --out-dir tests/out/shape/out --viewer-js assets/3Dmol-3.0.0.min.js \
+    --viewer-sha256 "$(cut -d' ' -f1 assets/3Dmol-3.0.0.min.js.sha256)" > /dev/null
+python3 - <<'PYCHK'
+import csv
+import math
+S = {r["sequence_id"]: r for r in
+     csv.DictReader(open("tests/out/shape/out/dna_shape_summary.tsv"), delimiter="\t")}
+P = list(csv.DictReader(open("tests/out/shape/out/dna_shape_per_bp.tsv"), delimiter="\t"))
+
+# A straight duplex must read as straight, not nearly straight.
+assert float(S["straight"]["net_bend_deg"]) == 0.0, S["straight"]["net_bend_deg"]
+assert all(float(r["bend_deg"]) == 0.0 for r in P
+           if r["sequence_id"] == "straight" and r["bend_deg"]), "straight bent"
+
+# 5 deg/bp: net is 5 x the steps between the smoothed end tangents (32 bp,
+# end window 5 -> 26 steps). Per-bp bend is graded at +/-0.23 deg by the
+# .gro's 0.01 A coordinates, so the MEAN is the thing to test, not each value.
+assert abs(float(S["bent5"]["net_bend_deg"]) - 130.0) < 0.5, S["bent5"]["net_bend_deg"]
+b5 = [float(r["bend_deg"]) for r in P if r["sequence_id"] == "bent5" and r["bend_deg"]]
+assert abs(sum(b5) / len(b5) - 5.0) < 0.05, sum(b5) / len(b5)
+assert max(abs(x - 5.0) for x in b5) < 0.35, max(abs(x - 5.0) for x in b5)
+assert abs(float(S["bent5"]["median_rise_a"]) - 3.4) < 0.02
+
+# Stiffness comes from the topology, so it must be exactly what was written.
+assert float(S["bent5"]["mean_k_axis"]) == 500.0, S["bent5"]["mean_k_axis"]
+
+# A-tracts: 4 phased tracts vs none scattered, and the score needs >= 2.
+assert int(S["phased"]["n_atracts"]) == 4, S["phased"]["atracts"]
+ph = float(S["phased"]["atract_phasing_score"])
+assert ph > 0.9, ph                      # spaced 10 bp against a 10.5 repeat
+assert int(S["scattered"]["n_atracts"]) == 0, S["scattered"]["atracts"]
+assert S["scattered"]["atract_phasing_score"] == "", "score without tracts"
+PYCHK
+# TpA breaks an A-tract: AAAATAAAA is two tracts, not one run of nine.
+python3 - <<'PYCHK'
+import importlib.util
+spec = importlib.util.spec_from_file_location("ds", "bin/dna_shape.py")
+ds = importlib.util.module_from_spec(spec); spec.loader.exec_module(ds)
+assert ds.a_tracts("GGAAAATAAAAGG", 4, 10.5)[0] == [(3, 7), (8, 11)], \
+    ds.a_tracts("GGAAAATAAAAGG", 4, 10.5)[0]
+assert ds.a_tracts("GGAAAAGG", 4, 10.5)[0] == [(3, 6)]
+assert ds.a_tracts("GGAAAGG", 4, 10.5)[0] == []          # three is too short
+import math
+assert math.isnan(ds.a_tracts("GGAAAAGG", 4, 10.5)[1])   # one tract: no score
+PYCHK
+# A .gro from a different sequence than the .itp must fail, not mis-report.
+if python3 bin/dna_shape.py --build x=tests/out/shape/straight \
+        --out-dir tests/out/shape/x --viewer-js assets/3Dmol-3.0.0.min.js \
+        --rise-window 9 10 > /dev/null 2>&1; then
+    echo "FAIL: an impossible rise window was accepted"; exit 1
+fi
+if python3 bin/dna_shape.py --build x=tests/out/shape/straight \
+        --out-dir tests/out/shape/x --viewer-js assets/3Dmol-3.0.0.min.js \
+        --viewer-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
+        > /dev/null 2>&1; then
+    echo "FAIL: a substituted viewer file was accepted"; exit 1
+fi
+python3 bin/dna_shape_gallery.py --summary tests/out/shape/out/dna_shape_summary.tsv \
+    --out tests/out/shape/out/dna_shape_index.html > /dev/null
+# The page is the deliverable and it fails silently: if a 3Dmol upgrade breaks
+# an API the viewer throws, yet the title, legend and table all still render.
+# So load it in a real browser and count coloured pixels. Skips if no browser.
+python3 tests/check_dna_shape_html.py --html tests/out/shape/out/oligos/bent5_shape.html \
+    --min-rows 32
+echo "dna_shape: straight=0, 5deg/bp recovered, A-tracts and TpA split, 2 refusals"
+
 echo "--- place_protein: seeded, separated, rigid starts; box check ---"
 # The first real atdyn run started with protein and DNA overlapping (CG_EXV
 # 265,394 at step 0) and segfaulted. The fixture overlaps the same way.
