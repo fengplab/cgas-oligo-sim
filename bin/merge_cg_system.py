@@ -92,7 +92,7 @@ CA_SPACING_MIN_A = 3.6
 CA_SPACING_MAX_A = 4.0
 
 
-def check_ca_spacing(patoms, path):
+def check_ca_spacing(patoms, path, cis_min, cis_max):
     """Refuse a protein .gro whose consecutive C-alpha spacing is impossible.
 
     This is an independent check, not a duplicate of the tool's warning. That
@@ -108,21 +108,39 @@ def check_ca_spacing(patoms, path):
 
     A legitimate discontinuity means separate chains, which is a separate
     protein input rather than one input with a gap in it.
+
+    One short spacing is real geometry, not a break: a cis peptide bond. Its
+    C-alpha atoms sit ~2.9 A apart instead of ~3.8 A, and almost every cis
+    peptide in proteins precedes a proline. 6CT9 has one, Ser305-Pro306
+    (2.98 A; its deposited _struct_mon_prot_cis records omega -0.18 deg). A
+    spacing in [cis_min, cis_max] whose SECOND residue is PRO is therefore
+    accepted and reported; AICG2+ then keeps the measured distance as the
+    bond length, which is correct for a cis bond. Everything else outside the
+    window still fails: every long spacing, and any short one not before a
+    proline. DECIDED 2026-12-14.
     """
+    accepted = []
     for a, b in zip(patoms, patoms[1:]):
         p1 = [float(v) for v in a["xyz"]]
         p2 = [float(v) for v in b["xyz"]]
         # .gro coordinates are nm; convert to Angstrom for the comparison.
         d = 10.0 * math.sqrt(sum((p2[i] - p1[i]) ** 2 for i in range(3)))
-        if not (CA_SPACING_MIN_A <= d <= CA_SPACING_MAX_A):
-            die(f"{path}: C-alpha spacing between residues {a['res_no']} "
-                f"({a['res_name']}) and {b['res_no']} ({b['res_name']}) is "
-                f"{d:.2f} A, outside {CA_SPACING_MIN_A}-{CA_SPACING_MAX_A} A. "
-                "In AICG2+ that distance becomes the bond's equilibrium "
-                "length, so the break would be baked into the force field "
-                "with no restoring force and no error. Close the loop, or "
-                "pass the segments as separate --protein inputs so the "
-                "topology says they are not bonded.")
+        if CA_SPACING_MIN_A <= d <= CA_SPACING_MAX_A:
+            continue
+        if b["res_name"] == "PRO" and cis_min <= d <= cis_max:
+            accepted.append(f"{a['res_name']}{a['res_no']}-PRO{b['res_no']} "
+                            f"{d:.2f} A")
+            continue
+        die(f"{path}: C-alpha spacing between residues {a['res_no']} "
+            f"({a['res_name']}) and {b['res_no']} ({b['res_name']}) is "
+            f"{d:.2f} A, outside {CA_SPACING_MIN_A}-{CA_SPACING_MAX_A} A. "
+            "In AICG2+ that distance becomes the bond's equilibrium "
+            "length, so the break would be baked into the force field "
+            "with no restoring force and no error. Close the loop, or "
+            "pass the segments as separate --protein inputs so the "
+            "topology says they are not bonded. (A cis peptide before "
+            f"a proline, {cis_min}-{cis_max} A, would have been accepted.)")
+    return accepted
 
 def split_dna_strands(atoms, path):
     """Group DNA residues into strands.
@@ -177,7 +195,14 @@ def main() -> None:
     ap.add_argument("--title", default="cgas-oligo-sim merged CG system")
     ap.add_argument("--out-gro", required=True)
     ap.add_argument("--out-bead-map", required=True)
+    ap.add_argument("--cis-pro-ca-min", type=float, default=2.7,
+                    help="angstrom; lower end of the accepted cis X-Pro C-alpha spacing")
+    ap.add_argument("--cis-pro-ca-max", type=float, default=3.1,
+                    help="angstrom; upper end; must stay below the 3.6 A trans window")
     args = ap.parse_args()
+    if not 0 < args.cis_pro_ca_min <= args.cis_pro_ca_max < CA_SPACING_MIN_A:
+        die(f"cis window {args.cis_pro_ca_min}-{args.cis_pro_ca_max} A must be "
+            f"positive, ordered and below {CA_SPACING_MIN_A} A")
 
     if args.box_angstrom <= 0:
         die(f"--box-angstrom must be > 0, got {args.box_angstrom}")
@@ -225,7 +250,9 @@ def main() -> None:
         if n_res != len(patoms):
             die(f"{path}: {len(patoms)} beads over {n_res} residues; AICG2+ "
                 "must be 1:1")
-        check_ca_spacing(patoms, path)
+        for pair in check_ca_spacing(patoms, path, args.cis_pro_ca_min,
+                                     args.cis_pro_ca_max):
+            print(f"cis peptide accepted (X-Pro, short C-alpha spacing): {pair}")
         for a in patoms:
             merged.append((a["res_no"] + res_offset, a["res_name"],
                            a["bead"], a["xyz"]))

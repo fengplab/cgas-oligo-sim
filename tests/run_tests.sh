@@ -300,11 +300,12 @@ python3 - <<'PYEOF'
 import os
 os.makedirs("tests/out", exist_ok=True)
 
-def protein(path, break_before=None):
+def protein(path, break_before=None, step=1.00, name_at=None):
     n, lines, x = 6, ["protein", "6"], 0.0
     for i in range(1, n + 1):
-        x += 1.00 if i == break_before else 0.38   # nm; 0.38 nm = 3.8 A
-        lines.append(f"{i:>5}{'ALA':>5}{'CA':>5}{i:>5}"
+        x += step if i == break_before else 0.38   # nm; 0.38 nm = 3.8 A
+        res = name_at if i == break_before and name_at else "ALA"
+        lines.append(f"{i:>5}{res:>5}{'CA':>5}{i:>5}"
                      f"{x:8.3f}{0.0:8.3f}{0.0:8.3f}")
     lines.append("  5.000   5.000   5.000")
     open(path, "w").write("\n".join(lines) + "\n")
@@ -324,6 +325,12 @@ def dna(path):
 
 protein("tests/out/merge_good.gro")
 protein("tests/out/merge_broken.gro", break_before=4)
+# A cis peptide: 2.98 A before a proline (6CT9 Ser305-Pro306) is real geometry.
+protein("tests/out/merge_cispro.gro", break_before=4, step=0.298, name_at="PRO")
+# The same 2.98 A before an alanine is not a cis-proline: refuse.
+protein("tests/out/merge_short.gro", break_before=4, step=0.298)
+# A proline does not excuse a break: 10 A before PRO still fails.
+protein("tests/out/merge_pro_break.gro", break_before=4, name_at="PRO")
 dna("tests/out/merge_dna.gro")
 PYEOF
 
@@ -339,6 +346,22 @@ if [ -e tests/out/merge_bad.gro ]; then
     echo "FAIL: output written despite the failure"; exit 1
 fi
 echo "  OK 10 A gap refused, and no output written"
+
+out=$(python3 bin/merge_cg_system.py --dna tests/out/merge_dna.gro \
+        --protein tests/out/merge_cispro.gro --box-angstrom 300 \
+        --out-gro tests/out/merge_cis.gro --out-bead-map tests/out/merge_cis.tsv 2>&1) \
+    || { echo "FAIL: a 2.98 A cis X-Pro spacing was refused"; echo "$out"; exit 1; }
+echo "$out" | grep -q "cis peptide accepted.*ALA3-PRO4 2.98 A" \
+    || { echo "FAIL: the accepted cis peptide was not reported"; echo "$out"; exit 1; }
+for f in merge_short merge_pro_break; do
+    if python3 bin/merge_cg_system.py --dna tests/out/merge_dna.gro \
+            --protein tests/out/$f.gro --box-angstrom 300 \
+            --out-gro tests/out/${f}_x.gro --out-bead-map tests/out/${f}_x.tsv \
+            >/dev/null 2>&1; then
+        echo "FAIL: $f was accepted"; exit 1
+    fi
+done
+echo "  OK cis X-Pro 2.98 A accepted and reported; short non-Pro and Pro break refused"
 
 echo
 echo "--- extract_occupancy: bead-map mismatch must FAIL ---"

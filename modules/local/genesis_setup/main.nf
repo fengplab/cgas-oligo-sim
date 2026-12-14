@@ -206,18 +206,19 @@ ${idr_write}
 
     # In AICG2+ the reference structure IS the force field: coarse_graining.jl
     # builds every protein bond as CGTopBond(i, i+1, dist12) with dist12 the
-    # measured C-alpha distance. A chain break therefore becomes a stretched
-    # equilibrium bond - zero force at the starting geometry, so nothing pulls
-    # it closed, nothing errors, and the chain stays open for the whole
-    # trajectory while occupancy is read off it. Refuse to build a system from
-    # a structure the tool itself calls abnormal.
+    # measured C-alpha distance, so a chain break becomes a stretched
+    # equilibrium bond with no restoring force and no error. The tool warns
+    # ("abnormal bond length", outside 3.6-4.0 A) but does not stop.
+    #
+    # The decision is made in ONE place, merge_cg_system.py below, which reads
+    # the same coordinates with residue names: every long spacing fails, and a
+    # short one fails unless it is a cis peptide before a proline
+    # (params.cg_cis_pro_ca_min..max). The tool's warnings are kept here in the
+    # log, beside the verdict.
     if grep -qi 'abnormal bond length' ${prefix}_setup.log; then
-        echo "genesis_cg_tool reported abnormal C-alpha bond length(s) in" >&2
-        echo "${cgas_pdb}. In AICG2+ the measured distance becomes the bond's" >&2
-        echo "equilibrium length, so this would be baked into the force field" >&2
-        echo "silently. Close or remove the break before simulating:" >&2
-        grep -i 'abnormal bond length' ${prefix}_setup.log >&2
-        exit 1
+        echo "genesis_cg_tool flagged C-alpha spacing(s) outside 3.6-4.0 A;" \
+             "merge_cg_system.py decides below (cis X-Pro accepted, breaks fail)" \
+            | tee -a ${prefix}_setup.log
     fi
 ${idr_check}${pwmcos_block}
     # A NaN in a topology is a geometry the tool could not measure - e.g. a
@@ -301,6 +302,8 @@ ${idr_check}${pwmcos_block}
         --dna ${prefix}_dna_cg.gro \\
         --protein cgas_cg.gro \\
         --box-angstrom ${params.cg_box_size} \\
+        --cis-pro-ca-min ${params.cg_cis_pro_ca_min} \\
+        --cis-pro-ca-max ${params.cg_cis_pro_ca_max} \\
         --title "${sequence_id} cGAS-DNA CG system" \\
         --out-gro ${prefix}_init.gro \\
         --out-bead-map ${prefix}_bead_map.tsv 2>&1 | tee -a ${prefix}_setup.log
