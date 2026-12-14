@@ -28,6 +28,27 @@ constructs cannot share a potential, so the choice of an IDR-capable engine
 for the full-length construct is an open decision and its command will not be
 written from memory.
 
+### Starting positions and the box
+
+`GENESIS_SETUP` merges the DNA (as built, along z) and the protein (crystal
+frame) into one `.gro` that is **not** a starting structure: the two overlap.
+Each `GENESIS_CG_RUN` replicate then places the protein itself
+(`bin/place_protein.py`):
+
+- the DNA is centred in the box;
+- cGAS gets a random orientation and position, drawn from that replicate's
+  seed, at least `cg_start_min_gap` from the DNA **and its periodic copies**
+  (default: the Debye-Hueckel cutoff `cg_cutoffdist_ele`, 52 A). No
+  electrostatic pair is inside the cutoff at step 0, so the first encounter
+  comes from diffusion;
+- the draw (seed, rotation, position, gap achieved) opens each replicate's
+  log in `genesis_cg_run/`.
+
+`cg_box_size` defaults to **550 A**, about 10 uM for one cGAS and one oligo.
+`GENESIS_SETUP` refuses a box in which the DNA or the protein would come within
+`cg_start_min_gap` of its own periodic copy, and names the minimum box for that
+oligo. An 80 bp oligo is about 265 A long. `cg_boundary` must be `PBC`.
+
 ### The matched null
 
 Each oligo is shuffled `null_shuffles` times (mononucleotide: composition kept,

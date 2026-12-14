@@ -305,6 +305,19 @@ ${idr_check}${pwmcos_block}
         --out-gro ${prefix}_init.gro \\
         --out-bead-map ${prefix}_bead_map.tsv 2>&1 | tee -a ${prefix}_setup.log
 
+    # The merged .gro is NOT a starting structure: the DNA sits where
+    # build_dna.jl built it and the protein in its crystal frame, overlapping.
+    # GENESIS_CG_RUN places the protein per replicate. Here, once per oligo and
+    # arm, refuse a box that cannot work - DNA or protein within the start gap
+    # of its own periodic copy, or no valid placement at all - before any
+    # replicate is submitted.
+    place_protein.py --check-only \
+        --gro ${prefix}_init.gro \
+        --bead-map ${prefix}_bead_map.tsv \
+        --box-angstrom ${params.cg_box_size} \
+        --min-gap ${params.cg_start_min_gap ?: params.cg_cutoffdist_ele} \
+        2>&1 | tee -a ${prefix}_setup.log
+
     cat <<-VERSIONS > versions.yml
 	"${task.process}":
 	    genesis_cg_tool: "\$(git -C ${tool} rev-parse HEAD 2>/dev/null || echo 'not a git checkout')"
