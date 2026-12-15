@@ -30,6 +30,8 @@ Usage: run_dna_shape.sh --fasta-dir DIR --publish-dir DIR [options]
   --work-dir DIR       scratch on BeeGFS (default: ./work_dna_shape)
   --max-login-builds N refuse more than this many builds outside Slurm (default 3)
   --force              build anyway
+  --clean              remove models from a previous run that this one does
+                       not name (otherwise such a run is refused)
   --atract-min N       shortest A-tract (default 4)
   --helical-repeat X   bp per turn for the phasing score (default 10.5)
   -h, --help           this message
@@ -38,6 +40,7 @@ USAGE
 
 FASTA_DIR=""; PUBLISH_DIR=""; IMAGE=""; SETUP_DIR=""; IDS=""
 WORK_DIR="./work_dna_shape"; MAX_LOGIN=3; FORCE=0; ATRACT_MIN=4; REPEAT=10.5
+CLEAN=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --fasta-dir) FASTA_DIR="$2"; shift 2 ;;
@@ -48,6 +51,7 @@ while [ $# -gt 0 ]; do
         --work-dir) WORK_DIR="$2"; shift 2 ;;
         --max-login-builds) MAX_LOGIN="$2"; shift 2 ;;
         --force) FORCE=1; shift ;;
+        --clean) CLEAN="--clean"; shift ;;
         --atract-min) ATRACT_MIN="$2"; shift 2 ;;
         --helical-repeat) REPEAT="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -141,9 +145,9 @@ BUILDS=""
 for id in $LIST; do BUILDS="$BUILDS --build $id=$WORK_DIR/builds/$id"; done
 SHA=$(cut -d' ' -f1 "$PROJ/assets/3Dmol-3.0.0.min.js.sha256")
 
-# shellcheck disable=SC2086  # $BUILDS is a deliberately word-split argument list
+# shellcheck disable=SC2086  # $BUILDS and $CLEAN are deliberately word-split
 pixi run --manifest-path "$PROJ/pixi.toml" python3 "$PROJ/bin/dna_shape.py" \
-    $BUILDS --out-dir "$OUT" \
+    $BUILDS $CLEAN --out-dir "$OUT" \
     --viewer-js "$PROJ/assets/3Dmol-3.0.0.min.js" --viewer-sha256 "$SHA" \
     --atract-min "$ATRACT_MIN" --helical-repeat "$REPEAT"
 pixi run --manifest-path "$PROJ/pixi.toml" python3 "$PROJ/bin/dna_shape_gallery.py" \
