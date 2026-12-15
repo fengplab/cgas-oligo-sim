@@ -309,6 +309,7 @@ def flexible_beads(cif_path: Path, keep: list[str],
 
 
 from strict_tsv import read_tsv  # noqa: E402  (bin/, beside this script)
+from stale_outputs import handle_orphans  # noqa: E402  (bin/, beside this)
 
 
 def write_for_genesis(st, path: Path, sid: str) -> None:
@@ -389,6 +390,11 @@ def main() -> None:
     ap.add_argument("--sidechain-policy", choices=["strip", "label-only"],
                     default="strip")
     ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--clean", action="store_true",
+                    help="remove prepared structures from a previous run that "
+                         "this samplesheet does not name. Without this they "
+                         "are left in place and the run is refused, because "
+                         "they are indistinguishable from current output")
     ap.add_argument("--max-substitutions", type=int, default=10,
                     help="more differences than this is treated as the wrong "
                          "reference or the wrong chain, and fails")
@@ -414,6 +420,15 @@ def main() -> None:
     if ss["structure_id"].duplicated().any():
         dup = ss.loc[ss["structure_id"].duplicated(), "structure_id"].tolist()
         die(f"duplicate structure_id(s): {dup}")
+
+    # A .wt.cif for a structure the sheet no longer names is never overwritten
+    # and never read, but it sits beside the current ones looking identical.
+    handle_orphans(
+        out / "structures", ["*.wt.cif"],
+        {f"{sid}.wt.cif" for sid in ss["structure_id"].astype(str)},
+        "prepared structure(s)", args.clean,
+        "They are not read by the pipeline, which follows prepared_"
+        "structures.tsv, but they read as extra structures being prepared.")
 
     records = []
     for _, row in ss.iterrows():

@@ -274,6 +274,13 @@ bash scripts/run_dna_shape.sh \
     --setup-dir /path/on/nfs/<run>/genesis_setup      # optional: reuse builds
 ```
 
+Both scripts take `--clean`; see *Stale outputs from a previous run*.
+
+Each oligo is built once with `build_dna.jl -C -t 1` (~26 s, ~0.8 GB).
+Anything already built by `GENESIS_SETUP` is reused rather than rebuilt. A
+full panel is ~9 minutes, past what a login node should carry, so the script
+refuses more than `--max-login-builds` (3) outside Slurm; submit it with
+`sbatch` using the standard header for a whole panel.
 Each oligo is built once with `build_dna.jl -C -t 1`. Measured on a 60-mer:
 **25.9 s wall, 841 MB peak, 95-98% of one core** per oligo, then 0.5 s and
 39 MB to analyse 20 of them. Anything already built by `GENESIS_SETUP` is
@@ -326,6 +333,31 @@ this out.
 The 3D pages carry their own copy of `assets/3Dmol-3.0.0.min.js`, so they open
 from a mounted share with no network. The script checks its SHA-256 before
 using it.
+
+### Stale outputs from a previous run
+
+Several setup steps name their outputs after their inputs - one file per
+structure, per sequence, per motif, per oligo. When the input list changes,
+the files for the dropped entries stay behind. Nothing overwrites them and
+nothing reads them, but they are indistinguishable from current output: on
+2026-12-15 two `.wt.cif` files from an older samplesheet read as two extra
+structures being prepared, which cost real debugging time.
+
+So these steps **refuse to run** when their output directory holds files the
+current run does not name, and list them:
+
+| Step | Outputs checked |
+| - | - |
+| `bin/prepare_structures.py` | `structures/*.wt.cif` |
+| `bin/prepare_sequences.py` | `<out-fasta-dir>/*.fa` |
+| `bin/convert_motifs.py` | `<outdir>/*.pfm` |
+| `bin/dna_shape.py` | `oligos/*_shape.pdb`, `oligos/*_shape.html` |
+| `rosetta_gaps/bin/make_inputs.py` | each work directory's Rosetta stage output |
+
+Pass `--clean` to remove them, or remove them yourself - the error message
+gives the exact `rm` command. Re-running the **same** inputs never needs
+`--clean`, because those files are overwritten anyway, and a file the step
+does not itself write (a note you left in the directory) is never touched.
 
 ### Choosing the replicate count
 

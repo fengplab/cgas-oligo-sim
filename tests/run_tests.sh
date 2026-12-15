@@ -190,6 +190,66 @@ cmp -s bin/strict_tsv.py rosetta_gaps/bin/strict_tsv.py \
     || { echo "FAIL: the two copies of strict_tsv.py differ"; exit 1; }
 echo "enumerate_arms: commented row skipped, stray tab refused"
 
+echo "--- setup steps: stale outputs refused, --clean removes them ---"
+# A step that names its outputs after its inputs leaves orphans when the input
+# list changes: on 2026-12-15 work/struct held two .wt.cif files from a sheet
+# that no longer listed them, and they read as extra structures. Nothing
+# overwrites or reads them, so only a guard catches it.
+rm -rf tests/out/clean && mkdir -p tests/out/clean
+check_clean() {   # name, orphan path(s) to plant, then -- then the command
+    local name="$1"; shift
+    local orphans=""
+    while [ "$1" != "--" ]; do orphans="$orphans $1"; shift; done
+    shift
+    # shellcheck disable=SC2086  # deliberate word split
+    for o in $orphans; do mkdir -p "$(dirname "$o")"; : > "$o"; done
+    if "$@" > tests/out/clean/$name.refuse.log 2>&1; then
+        echo "FAIL: $name accepted a stale output"; exit 1
+    fi
+    for o in $orphans; do
+        grep -q "$(basename "$o")" tests/out/clean/$name.refuse.log \
+            || { echo "FAIL: $name did not name the stale $(basename "$o")"; exit 1; }
+        [ -e "$o" ] || { echo "FAIL: $name removed $o without --clean"; exit 1; }
+    done
+    "$@" --clean > tests/out/clean/$name.clean.log 2>&1 \
+        || { echo "FAIL: $name --clean failed"; cat tests/out/clean/$name.clean.log; exit 1; }
+    for o in $orphans; do
+        [ -e "$o" ] && { echo "FAIL: $name --clean left $o"; exit 1; }
+    done
+    grep -q "^\[clean\] removed" tests/out/clean/$name.clean.log \
+        || { echo "FAIL: $name --clean did not report what it removed"; exit 1; }
+    # An unchanged rerun must NOT need --clean: this run's own files are
+    # overwritten, so demanding it would make the guard a nuisance.
+    "$@" > tests/out/clean/$name.rerun.log 2>&1 \
+        || { echo "FAIL: $name refused an unchanged rerun"; cat tests/out/clean/$name.rerun.log; exit 1; }
+    echo "  OK $name"
+}
+
+check_clean prepare_structures tests/out/clean/struct/structures/ghost.wt.cif -- \
+    python3 bin/prepare_structures.py --samplesheet tests/fixtures/structures.tsv \
+    --reference tests/fixtures/structure_reference.fasta --out-dir tests/out/clean/struct
+
+check_clean prepare_sequences tests/out/clean/fa/ghost.fa -- \
+    python3 bin/prepare_sequences.py --fasta tests/out/seq/panel.fasta \
+    --metadata tests/out/seq/metadata.tsv \
+    --out-samplesheet tests/out/clean/s.tsv --out-lineages tests/out/clean/l.tsv \
+    --out-summary tests/out/clean/s.json --out-fasta-dir tests/out/clean/fa \
+    --out-oligos tests/out/clean/o.tsv
+
+printf 'motif_id\tconsensus\nTESTM\tWGATAR\n' > tests/out/clean/iupac.tsv
+check_clean convert_motifs tests/out/clean/pfm/ghost.pfm -- \
+    python3 bin/convert_motifs.py --iupac tests/out/clean/iupac.tsv \
+    --outdir tests/out/clean/pfm --out-manifest tests/out/clean/m.json
+
+# An unrelated file a person parked in the directory must survive untouched.
+mkdir -p tests/out/clean/pfm && echo "notes" > tests/out/clean/pfm/README.txt
+python3 bin/convert_motifs.py --iupac tests/out/clean/iupac.tsv \
+    --outdir tests/out/clean/pfm --out-manifest tests/out/clean/m.json --clean > /dev/null 2>&1
+[ -f tests/out/clean/pfm/README.txt ] \
+    || { echo "FAIL: --clean removed a file the step does not write"; exit 1; }
+echo "  OK a non-output file in the directory is left alone"
+echo "setup steps: stale outputs refused and cleared in 3 steps"
+
 echo "--- dna_shape: recovers a known geometry; A-tracts; viewer renders ---"
 rm -rf tests/out/shape && mkdir -p tests/out/shape
 # Fixtures with a geometry we chose, so the maths is checked against an
@@ -245,6 +305,10 @@ PYCHK
 # TpA breaks an A-tract: AAAATAAAA is two tracts, not one run of nine.
 python3 - <<'PYCHK'
 import importlib.util
+import sys
+# Loading the script as a module skips what a normal `python3 bin/x.py` does:
+# put the script's own directory on sys.path. Its sibling imports need it.
+sys.path.insert(0, "bin")
 spec = importlib.util.spec_from_file_location("ds", "bin/dna_shape.py")
 ds = importlib.util.module_from_spec(spec); spec.loader.exec_module(ds)
 assert ds.a_tracts("GGAAAATAAAAGG", 4, 10.5)[0] == [(3, 7), (8, 11)], \

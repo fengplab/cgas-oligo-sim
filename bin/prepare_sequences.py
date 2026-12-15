@@ -53,16 +53,24 @@ def die(msg: str) -> None:
     sys.exit(1)
 
 
+from stale_outputs import handle_orphans  # noqa: E402  (bin/, beside this)
+
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-def write_oligo_fastas(df: pd.DataFrame, fasta_dir: Path, sheet: Path) -> None:
+def write_oligo_fastas(df: pd.DataFrame, fasta_dir: Path, sheet: Path,
+                       clean: bool) -> None:
     """One file per oligo, written whole, then the sheet that names them."""
     bad = [s for s in df["sequence_id"] if not SAFE_ID.match(str(s))]
     if bad:
         die(f"sequence_id(s) unsafe as file names: {bad[:5]}. Use letters, "
             "digits and . _ - only.")
     fasta_dir.mkdir(parents=True, exist_ok=True)
+    handle_orphans(
+        fasta_dir, ["*.fa"], {f"{r}.fa" for r in df["sequence_id"].astype(str)},
+        "oligo FASTA(s)", clean,
+        "An oligo the panel no longer names would still be simulated if "
+        "anything globbed this directory instead of reading the sheet.")
     rows = []
     for _, r in df.iterrows():
         sid, seq = r["sequence_id"], r["sequence"]
@@ -105,6 +113,10 @@ def main() -> None:
                     help="TSV for the pipeline's --oligos: sequence_id, "
                          "lineage_id, fasta (absolute path, one record per "
                          "file). Needs --out-fasta-dir.")
+    ap.add_argument("--clean", action="store_true",
+                    help="remove oligo FASTAs from a previous run that this "
+                         "panel does not name. Without this they are left in "
+                         "place and the run is refused")
     ap.add_argument("--out-fasta-dir",
                     help="directory for the one-record FASTA files named in "
                          "--out-oligos")
@@ -240,7 +252,8 @@ def main() -> None:
                 "coordinates: " + ", ".join(un))
 
     if args.out_oligos:
-        write_oligo_fastas(df, Path(args.out_fasta_dir), Path(args.out_oligos))
+        write_oligo_fastas(df, Path(args.out_fasta_dir), Path(args.out_oligos),
+                           args.clean)
 
     df.to_csv(args.out_samplesheet, sep="\t", index=False)
     lineages.to_csv(args.out_lineages, sep="\t", index=False)

@@ -73,6 +73,8 @@ from pathlib import Path
 
 import numpy as np
 
+from stale_outputs import handle_orphans  # noqa: E402  (bin/, beside this)
+
 COMPLEMENT = {"DA": "DT", "DT": "DA", "DC": "DG", "DG": "DC"}
 # Sequential single-hue ramps: these are magnitudes, so no rainbow, which
 # would invent boundaries the data does not have.
@@ -512,6 +514,10 @@ def main() -> None:
     ap.add_argument("--build", action="append", default=[], metavar="ID=PREFIX",
                     help="oligo id and the build prefix: <PREFIX>_cg.itp/.gro. Repeatable.")
     ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--clean", action="store_true",
+                    help="remove oligo models from a previous run that this "
+                         "one does not name. Without this they are left in "
+                         "place and the run is refused")
     ap.add_argument("--viewer-js", required=True,
                     help="vendored 3Dmol build (assets/3Dmol-3.0.0.min.js)")
     ap.add_argument("--viewer-sha256",
@@ -575,6 +581,16 @@ def main() -> None:
 
     out = Path(args.out_dir)
     (out / "oligos").mkdir(parents=True, exist_ok=True)
+    # Colour scales are shared across the run, so a model left from an earlier
+    # run was scaled against a different range and cannot be compared with
+    # these - and the gallery links only what the summary names, so it would
+    # be unreachable except by browsing the directory.
+    handle_orphans(
+        out / "oligos", ["*_shape.pdb", "*_shape.html"],
+        {f"{sid}_shape.{ext}" for sid, *_ in results for ext in ("pdb", "html")},
+        "oligo model(s)", args.clean,
+        "Their colour scales came from a different run, so they are not "
+        "comparable with these.")
     shutil.copyfile(viewer, out / viewer.name)
 
     rows_all, summaries = [], []
