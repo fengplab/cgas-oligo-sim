@@ -31,6 +31,8 @@ import sys
 
 import numpy as np
 
+from stale_outputs import handle_orphans  # noqa: E402  (bin/, beside this)
+
 IUPAC = {
     "A": "A", "C": "C", "G": "G", "T": "T",
     "R": "AG", "Y": "CT", "S": "GC", "W": "AT", "K": "GT", "M": "AC",
@@ -76,6 +78,11 @@ def read_meme(path: str) -> list[tuple[str, np.ndarray]]:
     die(f"could not parse {path} as MEME or minimal-MEME format: {last}")
 
 
+def safe_name(motif_id: str) -> str:
+    """The PFM filename for a motif id, with anything path-unsafe replaced."""
+    return "".join(c if c.isalnum() or c in "._-" else "_" for c in motif_id)
+
+
 def write_pfm(path: str, motif_id: str, counts: np.ndarray,
               pseudocount: float, chain_a: str, chain_b: str) -> dict:
     """JASPAR-style counts + GENESIS chain index lines. See UNVERIFIED note."""
@@ -100,6 +107,10 @@ def main() -> None:
     src.add_argument("--meme")
     src.add_argument("--iupac")
     ap.add_argument("--outdir", required=True)
+    ap.add_argument("--clean", action="store_true",
+                    help="remove PFMs from a previous run that this source "
+                         "does not name. Without this they are left in place "
+                         "and the run is refused")
     ap.add_argument("--pseudocount", type=float, default=0.25,
                     help="added to every cell; zeros make the PWMcos log-odds "
                          "undefined, so this is not cosmetic")
@@ -135,9 +146,17 @@ def main() -> None:
     if not parsed:
         die(f"no motifs parsed from {source}")
 
+    # The orphan check and the write must agree on the filename, so the rule
+    # lives in one place: safe_name(), above.
+    handle_orphans(
+        args.outdir, ["*.pfm"], {f"{safe_name(m)}.pfm" for m, _ in parsed},
+        "motif PFM(s)", args.clean,
+        "A PFM for a motif no longer in the source becomes a force-field term "
+        "if an arm picks it up, and PWMcos terms are not annotations.")
+
     seen, manifest = set(), []
     for motif_id, counts in parsed:
-        safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in motif_id)
+        safe = safe_name(motif_id)
         if safe in seen:
             die(f"duplicate motif id after sanitisation: {safe}")
         seen.add(safe)
