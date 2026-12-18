@@ -45,6 +45,11 @@ process GENESIS_CG_RUN {
     tuple val(sequence_id), val(lineage_id), val(arm), val(replicate),
           path("${prefix}.dcd")                         , emit: traj
     path "${prefix}.log"                                , emit: log
+    // The placement record is this replicate's provenance - seed, orientation,
+    // realised start gap - and the only way to tell a start that landed on the
+    // shell from one that did not. It used to survive only by being cat'ed
+    // into the log, which made every downstream check parse the log.
+    path "${prefix}_placement.tsv"                      , emit: placement
     path "versions.yml"                                 , emit: versions
 
     script:
@@ -84,6 +89,20 @@ box_size_z = ${params.cg_box_size}
               "without one cGAS can also diffuse away and never return."
     }
     def start_gap = params.cg_start_min_gap ?: params.cg_cutoffdist_ele
+    // Shell start (params.cg_start_shell_max): with it, place_protein.py draws
+    // the start between the min gap and this distance from the DNA instead of
+    // anywhere in the box. Validated numerically because a value supplied on
+    // the command line arrives as a String, so `--cg_start_shell_max null`
+    // would otherwise be the four-letter string.
+    def shell_flag = ''
+    if (params.cg_start_shell_max != null) {
+        if (!params.cg_start_shell_max.toString().isNumber() ||
+            params.cg_start_shell_max.toString().toDouble() <= 0) {
+            error "params.cg_start_shell_max must be a positive number or null " +
+                  "(got: ${params.cg_start_shell_max})"
+        }
+        shell_flag = "--max-gap ${params.cg_start_shell_max} \\\n        "
+    }
     // Steps between pairlist rebuilds. A string from the command line, or 0,
     // would otherwise go straight into the control file.
     def nbu = params.cg_nbupdate_period.toString()
@@ -154,7 +173,7 @@ ${boundary_box}INPEOF
         --bead-map ${bead_map} \
         --box-angstrom ${params.cg_box_size} \
         --min-gap ${start_gap} \
-        --seed ${seed} \
+        ${shell_flag}--seed ${seed} \
         --out ${prefix}_start.gro \
         --report ${prefix}_placement.tsv > ${prefix}.log 2>&1
     cat ${prefix}_placement.tsv >> ${prefix}.log
@@ -185,6 +204,8 @@ ${boundary_box}INPEOF
     set -euo pipefail
     echo stub > ${prefix}.dcd
     echo stub > ${prefix}.log
+    printf 'seed\tattempt\tquat_w\tquat_x\tquat_y\tquat_z\tcentre_x\tcentre_y\tcentre_z\tmin_gap_angstrom\trequired_gap_angstrom\tbox_angstrom\tmax_gap_angstrom\n' > ${prefix}_placement.tsv
+    printf '%s\t1\t1\t0\t0\t0\t0\t0\t0\t0\t0\t0\t\n' ${seed} >> ${prefix}_placement.tsv
     echo '"${task.process}": {stub: true}' > versions.yml
     """
 }

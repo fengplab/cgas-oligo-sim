@@ -400,6 +400,140 @@ if python3 bin/place_protein.py --check-only --gro tests/out/place/sys.gro \
 fi
 echo "place_protein: gap >= 52 A under PBC, rigid, seeded; 3 refusals"
 
+echo "--- place_protein: shell start (--max-gap) ---"
+# The first pilot started cGAS anywhere in the box, so 82% of replicates never
+# touched the DNA. --max-gap confines the start to a shell. These tests check
+# that the shell is actually enforced, that it is not vacuously satisfied (the
+# unconfined draw must produce starts beyond it), and that the bounds are sane.
+shell_place() {  # seed, tag
+    python3 bin/place_protein.py --gro tests/out/place/sys.gro \
+        --bead-map tests/out/place/map.tsv --box-angstrom 550 \
+        --min-gap 52 --max-gap 80 \
+        --seed "$1" --out "tests/out/place/shell_$2.gro" \
+        --report "tests/out/place/shellrep_$2.tsv" > /dev/null
+}
+for s in 21 22 23 24 25 26 27 28; do shell_place "$s" "$s"; done
+shell_place 21 21b
+# Unconfined starts, for the contrast below.
+for s in 21 22 23 24 25 26 27 28; do
+    python3 bin/place_protein.py --gro tests/out/place/sys.gro \
+        --bead-map tests/out/place/map.tsv --box-angstrom 550 --min-gap 52 \
+        --seed "$s" --out "tests/out/place/free_$s.gro" \
+        --report "tests/out/place/freerep_$s.tsv" > /dev/null
+done
+python3 - <<'PYCHK'
+import csv, glob
+import numpy as np
+L = 550.0
+role = np.array([r["role"] for r in csv.DictReader(open("tests/out/place/map.tsv"), delimiter="\t")])
+
+def rd(p):
+    lines = open(p).read().splitlines(); n = int(lines[1])
+    return np.array([[float(v) for v in l[20:].split()[:3]] for l in lines[2:2 + n]]) * 10
+
+def pbc_gap(path):
+    """Independently measured minimum-image protein-DNA gap."""
+    x = rd(path)
+    d = x[role == "protein"][:, None] - x[role == "dna"][None]
+    d -= L * np.round(d / L)
+    return np.linalg.norm(d, axis=-1).min()
+
+seeds = [21, 22, 23, 24, 25, 26, 27, 28]
+shell = {s: pbc_gap(f"tests/out/place/shell_{s}.gro") for s in seeds}
+free = {s: pbc_gap(f"tests/out/place/free_{s}.gro") for s in seeds}
+for s, g in shell.items():
+    assert 52 <= g <= 80, f"seed {s}: shell start gap {g:.1f} A outside 52-80 A"
+# The shell must not be vacuous: the same seeds, drawn without --max-gap, must
+# put at least one start beyond the shell. Otherwise this test would pass even
+# if --max-gap were silently ignored.
+assert max(free.values()) > 80, (
+    "unconfined starts never exceeded 80 A, so the shell test proves nothing; "
+    f"max free gap {max(free.values()):.1f} A")
+# The report must agree with the coordinates, and record the shell.
+for s in seeds:
+    r = list(csv.DictReader(open(f"tests/out/place/shellrep_{s}.tsv"), delimiter="\t"))[0]
+    assert abs(float(r["min_gap_angstrom"]) - shell[s]) < 0.05, \
+        f"seed {s}: report disagrees with the placed file"
+    assert r["max_gap_angstrom"] == "80", \
+        f"seed {s}: max_gap_angstrom is {r['max_gap_angstrom']!r}, expected '80'"
+# Unset leaves the column empty rather than dropping it.
+r = list(csv.DictReader(open("tests/out/place/freerep_21.tsv"), delimiter="\t"))[0]
+assert r["max_gap_angstrom"] == "", \
+    f"no --max-gap should leave max_gap_angstrom empty, got {r['max_gap_angstrom']!r}"
+# Rigid body and determinism hold on the shell path too.
+a, b = rd("tests/out/place/sys.gro"), rd("tests/out/place/shell_21.gro")
+for role_name in ("dna", "protein"):
+    da = np.linalg.norm(a[role == role_name][:, None] - a[role == role_name][None], axis=-1)
+    db = np.linalg.norm(b[role == role_name][:, None] - b[role == role_name][None], axis=-1)
+    assert np.abs(da - db).max() < 0.02, f"{role_name} not moved rigidly on the shell path"
+assert open("tests/out/place/shell_21.gro").read() == \
+       open("tests/out/place/shell_21b.gro").read(), \
+    "the same seed gave a different shell start"
+print(f"  shell gaps {min(shell.values()):.0f}-{max(shell.values()):.0f} A; "
+      f"unconfined {min(free.values()):.0f}-{max(free.values()):.0f} A")
+PYCHK
+# Check mode must report the shell and a non-zero acceptance rate.
+python3 bin/place_protein.py --check-only --gro tests/out/place/sys.gro \
+    --bead-map tests/out/place/map.tsv --box-angstrom 550 --min-gap 52 \
+    --max-gap 80 2>/dev/null | grep -q "52-80 A shell" || {
+    echo "FAIL: check mode did not report the shell"; exit 1; }
+# An empty shell, and one wider than half the box, are refused.
+if python3 bin/place_protein.py --gro tests/out/place/sys.gro \
+        --bead-map tests/out/place/map.tsv --box-angstrom 550 --min-gap 52 \
+        --max-gap 52 --seed 1 --out /dev/null --report /dev/null \
+        > /dev/null 2>&1; then
+    echo "FAIL: --max-gap equal to --min-gap was accepted"; exit 1
+fi
+if python3 bin/place_protein.py --gro tests/out/place/sys.gro \
+        --bead-map tests/out/place/map.tsv --box-angstrom 550 --min-gap 52 \
+        --max-gap 300 --seed 1 --out /dev/null --report /dev/null \
+        > /dev/null 2>&1; then
+    echo "FAIL: --max-gap beyond half the box was accepted"; exit 1
+fi
+echo "place_protein: shell start enforced, recorded, seeded; 2 refusals"
+
+echo "--- check_placement: the smoke-test gate ---"
+# Before another campaign, a short run must prove the starts landed on the
+# shell. This is that gate, so it has to fail on each way the run can be wrong.
+rm -rf tests/out/placechk && mkdir -p tests/out/placechk/run tests/out/placechk/occ
+i=0
+for s in 21 22 23 24 25 26 27 28; do
+    cp "tests/out/place/shellrep_$s.tsv" \
+       "tests/out/placechk/run/seqA_baseline_rep${i}_placement.tsv"
+    bound=$([ $((i % 3)) -eq 0 ] && echo false || echo true)
+    printf '{"sequence_id": "seqA", "arm": "baseline", "replicate": %d, "no_binding_events": %s, "any_contact_frac": 0.1, "frames_with_binding_frac": 0.1}\n' \
+        "$i" "$bound" > "tests/out/placechk/occ/seqA_baseline_rep${i}_occupancy_summary.json"
+    i=$((i + 1))
+done
+python3 bin/check_placement.py --placement-dir tests/out/placechk/run \
+    --occ-dir tests/out/placechk/occ --expect-min 52 --expect-max 80 > /dev/null
+# An empty directory is a failure, not an empty result.
+mkdir -p tests/out/placechk/none
+if python3 bin/check_placement.py --placement-dir tests/out/placechk/none \
+        > /dev/null 2>&1; then
+    echo "FAIL: an empty placement directory was accepted"; exit 1
+fi
+# A run whose shell was silently unset must be caught by --expect-max.
+cp tests/out/place/freerep_21.tsv \
+   tests/out/placechk/run/seqA_baseline_rep99_placement.tsv
+if python3 bin/check_placement.py --placement-dir tests/out/placechk/run \
+        --expect-min 52 --expect-max 80 > /dev/null 2>&1; then
+    echo "FAIL: a replicate with no shell passed --expect-max 80"; exit 1
+fi
+rm tests/out/placechk/run/seqA_baseline_rep99_placement.tsv
+# A record whose realised gap contradicts its own window must be caught even
+# without --expect-*, because then the record cannot be trusted as provenance.
+awk 'BEGIN{FS=OFS="\t"} NR==1{print; next} {$10 = 250.0; print}' \
+    tests/out/placechk/run/seqA_baseline_rep0_placement.tsv \
+    > tests/out/placechk/run/doctored && \
+    mv tests/out/placechk/run/doctored \
+       tests/out/placechk/run/seqA_baseline_rep0_placement.tsv
+if python3 bin/check_placement.py --placement-dir tests/out/placechk/run \
+        > /dev/null 2>&1; then
+    echo "FAIL: a start outside its own recorded shell was accepted"; exit 1
+fi
+echo "check_placement: window, shell and bound rate checked; 3 refusals"
+
 echo "--- enumerate_arms: every seed fits GENESIS's signed 32-bit iseed ---"
 # 400 jobs: with 32-bit seeds about half would exceed 2**31 - 1, which failed
 # the first real run at launch ("For input string") and would overflow atdyn.
