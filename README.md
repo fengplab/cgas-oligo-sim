@@ -41,13 +41,78 @@ Each `GENESIS_CG_RUN` replicate then places the protein itself
   (default: the Debye-Hueckel cutoff `cg_cutoffdist_ele`, 52 A). No
   electrostatic pair is inside the cutoff at step 0, so the first encounter
   comes from diffusion;
-- the draw (seed, rotation, position, gap achieved) opens each replicate's
-  log in `genesis_cg_run/`.
+- with `cg_start_shell_max` set (default **80 A**), the start is confined to a
+  **shell** between `cg_start_min_gap` and that distance, instead of anywhere
+  in the box (see below);
+- the draw (seed, rotation, position, gap achieved) is published as
+  `genesis_cg_run/<prefix>_placement.tsv`, and also opens each replicate's log
+  in the same directory.
 
 `cg_box_size` defaults to **550 A**, about 10 uM for one cGAS and one oligo.
 `GENESIS_SETUP` refuses a box in which the DNA or the protein would come within
 `cg_start_min_gap` of its own periodic copy, and names the minimum box for that
 oligo. An 80 bp oligo is about 265 A long. `cg_boundary` must be `PBC`.
+
+#### Why the start is on a shell
+
+The first pilot drew the start uniformly in the box, and most of the cost went
+nowhere. In a 550 A box only about **1.4%** of the volume lies within 52 A of a
+60-mer, so **82% of replicates never touched the DNA** and the arms could not be
+told apart. The measured bound rate fell monotonically with starting distance
+(45% below 60 A to 9% beyond 200 A over 1000 null replicates; Cochran-Armitage
+z = -7.4, p = 1.5e-13), and applying those distance-matched rates to the
+observed arm predicted 9.4 bound against 8 seen - no detectable difference.
+
+A longer run is the wrong lever. Arrival times from the same run show the tail
+decaying about x0.75 per 5 ns, so doubling `cg_nsteps` to 60 ns would lift the
+bound rate from 17.2% to roughly 20% at twice the cost per run: 11.4 CPU h per
+informative replicate against 6.5. A 52-80 A shell instead projects about 35%
+bound at roughly 3.2 CPU h per informative replicate.
+
+**This changes what Arm 1 measures.** A uniform-in-box start measures encounter
+rate and occupancy together; a shell start measures **occupancy given an
+encounter**. For a ChIP occupancy proxy that is the intended observable, since
+ChIP does not report how long cGAS took to find a fragment. Set
+`cg_start_shell_max = null` to reproduce the first pilot's behaviour.
+
+The shell is sampled by rejection from the same uniform draw, so a start is
+uniform over the *accessible region* of the shell rather than uniform in the gap
+itself. Realised gaps therefore skew toward `cg_start_shell_max` (median about
+67 A for a 60-mer in a 550 A box). 80 A rather than tighter because acceptance
+falls steeply (6.3% of draws at 52-80 A, 1.6% at 52-60 A) while the projected
+bound rate barely moves (35% to 38%).
+
+The box stays at 550 A. Box size does not affect CG cost - the cutoffs do - and
+once the start is on a shell the box only has to keep the periodic copies clear.
+
+#### Smoke test before a campaign
+
+`bin/check_placement.py` reads the published placement records back and refuses
+a run whose starts did not land where they were meant to. Run a short job first
+and check it before committing CPU hours:
+
+```bash
+# cluster, from the project directory on BeeGFS. Five replicates, no null.
+nextflow run main.nf -profile slurm --simulate_only \
+    --cg_replicates 5 --null_shuffles 0 \
+    --outdir <publish-dir>/smoke -work-dir work_smoke
+
+# cluster, login node. Fails if the starts are not on the shell.
+python3 bin/check_placement.py \
+    --placement-dir <publish-dir>/smoke/genesis_cg_run \
+    --occ-dir <publish-dir>/smoke/extract_occupancy \
+    --expect-min 52 --expect-max 80 \
+    2>&1 | tee logs/check_placement_$(date +%Y%m%d-%H%M%S).log
+```
+
+A separate `-work-dir` keeps the smoke run from seeding the campaign's cache
+with five-replicate tasks.
+
+It fails if any start sits outside its own recorded window, if the shell is not
+the one you expected (`--expect-max` catches a run whose `cg_start_shell_max`
+was silently unset), or if there are no placement records at all. With
+`--occ-dir` it also reports the bound fraction, which is the number a replicate
+budget is built from.
 
 ### The matched null
 
@@ -273,7 +338,7 @@ Published under `--outdir`:
 | path | what |
 | - | - |
 | `genesis_setup/` | per (oligo, arm) topology, bead map and `_setup.log` (which records the flexible spans and the `check_flexible_itp` verdict) |
-| `genesis_cg_run/` | trajectories and GENESIS logs, one per replicate |
+| `genesis_cg_run/` | trajectories, GENESIS logs and `_placement.tsv` (seed, orientation, realised start gap), one of each per replicate |
 | `extract_occupancy/` | per-replicate occupancy, contacts, orientation |
 | `occupancy/occupancy_<arm>.tsv` | one long-format table per arm: `sequence_id, replicate, position, dwell_frac` |
 | `occupancy/contacts_all.tsv` | contacts pooled across arms, arm kept as a column (oligos only) |

@@ -15,11 +15,35 @@ Placement (run mode, once per replicate, in GENESIS_CG_RUN):
      lies inside the primary box.
   3. Accept only if every protein bead is at least --min-gap from every DNA
      bead, measured with the minimum-image convention - so from the DNA's
-     periodic copies too. Otherwise draw again.
+     periodic copies too. With --max-gap, also require the closest such
+     distance to be no more than --max-gap. Otherwise draw again.
   The default gap is the Debye-Hueckel cutoff (cg_cutoffdist_ele): at the
   first step no protein-DNA electrostatic pair is inside the cutoff, so the
   first encounter comes from diffusion rather than from where the start file
   happened to put the protein.
+
+  --max-gap turns the uniform-in-box start into a SHELL start: the protein
+  begins between --min-gap and --max-gap from the DNA instead of anywhere in
+  the box. This exists because the first pilot wasted most of its cost. In a
+  550 A box only ~1.4% of the volume lies within 52 A of a 60-mer, so 82% of
+  replicates never reached the DNA at all, and the measured bound rate fell
+  monotonically with starting distance (45% below 60 A, 9% beyond 200 A;
+  Cochran-Armitage z = -7.4 over 1000 null replicates).
+
+  This changes what the arm measures, and the change is deliberate: a
+  uniform-in-box start measures encounter rate AND occupancy together, while a
+  shell start measures occupancy GIVEN an encounter. For a ChIP occupancy
+  proxy the latter is the intended observable - ChIP does not report how long
+  a protein took to find the fragment. Leave --max-gap unset to reproduce the
+  uniform-in-box behaviour of the first pilot.
+
+  Acceptance is by rejection from the same uniform draw, so a start is uniform
+  over the ACCESSIBLE REGION of the shell, not uniform in the gap itself. That
+  is the honest object: it weights by available volume (so realised gaps skew
+  toward --max-gap), it stays unbiased between the DNA's ends and middle, and
+  it never asks for an orientation that cannot achieve a given gap. Drawing
+  the gap directly would require a gap-to-position map that is not well
+  defined for a non-spherical protein beside a rod.
 
   The draw is seeded from the job's own seed through a separate stream
   ("placement|<seed>"), so a replicate's start is reproducible on its own and
@@ -33,7 +57,10 @@ cannot work fails before any replicate is submitted:
   - the protein, in any orientation, must clear its own copies by --min-gap
     (box - protein diameter >= gap);
   - at least one placement must succeed with a fixed seed, and the acceptance
-    rate is reported.
+    rate is reported. With --max-gap the acceptance rate is the fraction of
+    draws landing in the shell, which is small by construction (a few per cent
+    in a large box); check mode therefore stops once it has seen a handful of
+    successes rather than after a fixed number of draws.
 
 Units: a .gro is in nanometres and GENESIS multiplies by 10 on read; --box and
 --min-gap are in angstrom, like [BOUNDARY] box_size_x. The .gro's own box line
@@ -125,8 +152,13 @@ def apply(rot, p):
             for r in range(3)]
 
 
-def min_image_gap(pro, dna, box):
-    """Smallest minimum-image protein-DNA distance (angstrom)."""
+def min_image_gap(pro, dna, box, floor2=0.0):
+    """Smallest minimum-image protein-DNA distance (angstrom).
+
+    Returns None as soon as any pair is closer than sqrt(floor2), which lets a
+    caller reject a draw without scanning the rest. floor2 = 0 (the default)
+    never short-circuits and always returns the true minimum.
+    """
     best = float("inf")
     for p in pro:
         px, py, pz = p
@@ -138,25 +170,27 @@ def min_image_gap(pro, dna, box):
             dz = pz - d[2]
             dz -= box * round(dz / box)
             r2 = dx * dx + dy * dy + dz * dz
+            if r2 < floor2:
+                return None
             if r2 < best:
                 best = r2
     return math.sqrt(best)
 
 
-def clears(pro, dna, box, gap2):
-    """True if every protein-DNA minimum-image distance is >= gap. Exits early."""
-    for p in pro:
-        px, py, pz = p
-        for d in dna:
-            dx = px - d[0]
-            dx -= box * round(dx / box)
-            dy = py - d[1]
-            dy -= box * round(dy / box)
-            dz = pz - d[2]
-            dz -= box * round(dz / box)
-            if dx * dx + dy * dy + dz * dz < gap2:
-                return False
-    return True
+def accepted(pro, dna, box, gap2, max_gap):
+    """The realised gap if this draw is acceptable, else None.
+
+    Acceptable means every minimum-image protein-DNA pair is at least
+    sqrt(gap2) apart and, when max_gap is set, the closest one is within
+    max_gap - i.e. the protein sits in the shell rather than anywhere beyond
+    it.
+    """
+    g = min_image_gap(pro, dna, box, gap2)
+    if g is None:
+        return None
+    if max_gap is not None and g > max_gap:
+        return None
+    return g
 
 
 def draw(rng, pro_local, r_max, box):
@@ -174,6 +208,11 @@ def main() -> None:
     ap.add_argument("--box-angstrom", type=float, required=True)
     ap.add_argument("--min-gap", type=float, required=True,
                     help="angstrom; default in the pipeline: cg_cutoffdist_ele")
+    ap.add_argument("--max-gap", type=float,
+                    help="angstrom; with it, the start is drawn on a shell "
+                         "between --min-gap and --max-gap from the DNA instead "
+                         "of anywhere in the box. Unset reproduces the "
+                         "uniform-in-box start of the first pilot.")
     ap.add_argument("--max-attempts", type=int, default=1000)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-only", action="store_true",
@@ -191,6 +230,15 @@ def main() -> None:
         die("--box-angstrom and --min-gap must be > 0")
     if args.max_attempts < 1:
         die("--max-attempts must be >= 1")
+    max_gap = args.max_gap
+    if max_gap is not None:
+        if max_gap <= gap:
+            die(f"--max-gap ({max_gap:g} A) must be greater than --min-gap "
+                f"({gap:g} A); the shell would be empty")
+        if max_gap >= box / 2:
+            die(f"--max-gap ({max_gap:g} A) must be less than half the box "
+                f"({box / 2:g} A); beyond that the shell wraps around the "
+                "periodic boundary and is not a shell")
     if args.seed is not None and not (args.out and args.report):
         die("run mode needs --out and --report")
 
@@ -229,29 +277,58 @@ def main() -> None:
         die(f"box {box:g} A is too small:\n  " + "\n  ".join(problems))
 
     gap2 = gap * gap
+    window = f"{gap:g}-{max_gap:g} A shell" if max_gap is not None \
+        else f">= {gap:g} A"
     if args.check_only:
         rng = random.Random("placement|check")
-        trials = min(args.max_attempts, 200)
-        ok = sum(clears(draw(rng, pro_local, r_max, box)[0], dna, box, gap2)
-                 for _ in range(trials))
+        # A shell is a small target, so counting successes out of a fixed
+        # number of draws would report 0 for a perfectly workable shell. Draw
+        # until WANT successes or max_attempts draws, whichever comes first,
+        # and report the rate over the draws actually made.
+        want = 5 if max_gap is not None else 1
+        trials = ok = 0
+        gaps_seen = []
+        while trials < args.max_attempts and ok < want:
+            trials += 1
+            g = accepted(draw(rng, pro_local, r_max, box)[0], dna, box, gap2,
+                         max_gap)
+            if g is not None:
+                ok += 1
+                gaps_seen.append(g)
         if ok == 0:
             die(f"no valid placement in {trials} draws: the protein cannot sit "
-                f">= {gap:g} A from the DNA in a {box:g} A box")
+                f"{window} from the DNA in a {box:g} A box")
+        rate = 100.0 * ok / trials
+        shell_note = ""
+        if max_gap is not None:
+            shell_note = (f", realised gaps {min(gaps_seen):.0f}-"
+                          f"{max(gaps_seen):.0f} A")
         print(f"[place_protein] box {box:g} A OK: DNA extent "
               f"{extent[0]:.1f} x {extent[1]:.1f} x {extent[2]:.1f} A, protein "
-              f"radius {r_max:.1f} A, min gap {gap:g} A, placement acceptance "
-              f"{ok}/{trials}")
+              f"radius {r_max:.1f} A, start {window}, placement acceptance "
+              f"{ok}/{trials} ({rate:.1f}%){shell_note}")
+        if max_gap is not None and rate < 1.0:
+            # Not fatal: the run-mode loop gets max_attempts draws of its own.
+            # But at this rate many replicates will exhaust them, so say so
+            # here rather than let a fraction of the campaign fail later.
+            sys.stderr.write(
+                f"WARNING: only {rate:.2f}% of draws land in the "
+                f"{window}; with --max-attempts {args.max_attempts} about "
+                f"{100.0 * (1 - ok / trials) ** args.max_attempts:.1f}% of "
+                "replicates would fail to place. Widen the shell or shrink "
+                "the box.\n")
         return
 
     rng = random.Random(f"placement|{args.seed}")
+    achieved = None
     for attempt in range(1, args.max_attempts + 1):
         placed, quat, centre = draw(rng, pro_local, r_max, box)
-        if clears(placed, dna, box, gap2):
+        achieved = accepted(placed, dna, box, gap2, max_gap)
+        if achieved is not None:
             break
     else:
-        die(f"no placement with gap >= {gap:g} A in {args.max_attempts} draws "
+        die(f"no placement with gap {window} in {args.max_attempts} draws "
             f"(seed {args.seed})")
-    achieved = min_image_gap(placed, dna, box)
 
     new_xyz = list(xyz)
     for i, p in zip(dna_idx, dna):
@@ -270,15 +347,15 @@ def main() -> None:
     with open(tmp_rep, "w") as fh:
         fh.write("seed\tattempt\tquat_w\tquat_x\tquat_y\tquat_z\tcentre_x\t"
                  "centre_y\tcentre_z\tmin_gap_angstrom\trequired_gap_angstrom\t"
-                 "box_angstrom\n")
+                 "box_angstrom\tmax_gap_angstrom\n")
         fh.write("\t".join(str(v) for v in (
             args.seed, attempt, *(f"{q:.6f}" for q in quat),
             *(f"{c:.3f}" for c in centre), f"{achieved:.2f}", f"{gap:g}",
-            f"{box:g}")) + "\n")
+            f"{box:g}", "" if max_gap is None else f"{max_gap:g}")) + "\n")
     os.replace(tmp_out, args.out)
     os.replace(tmp_rep, args.report)
     print(f"[place_protein] seed {args.seed}: placed on attempt {attempt}, "
-          f"min protein-DNA gap {achieved:.1f} A (required {gap:g} A)")
+          f"min protein-DNA gap {achieved:.1f} A (required {window})")
 
 
 if __name__ == "__main__":
