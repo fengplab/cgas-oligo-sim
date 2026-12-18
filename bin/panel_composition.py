@@ -22,6 +22,13 @@ So this script reports two things and is explicit about which one decides:
      length - the honest unit, since a shared panel means the null carries that
      many bases of the wrong type.
 
+     Bins are formed on the full A/C/G/T vector, not on GC. GC only equalises
+     (C+G) against (A+T); two oligos can share a GC fraction exactly and still
+     differ by many bases through A-vs-T or C-vs-G skew, which the shuffle also
+     preserves and which therefore also counts. An earlier version of this
+     script binned by GC and understated nothing - it simply failed to reduce
+     the mismatch, because GC is not the quantity being minimised.
+
   2. DINUCLEOTIDE composition (context, not a criterion). Reported because it
      is what 3SPN.2C reads as shape and stiffness, and because it is the
      natural thing to worry about. It is reported against a NOISE FLOOR,
@@ -116,11 +123,39 @@ def bases_wrong(a: tuple[int, ...], b: tuple[int, ...]) -> int:
     return sum(abs(x - y) for x, y in zip(a, b)) // 2
 
 
-def bin_by_gc(items, k):
-    """Split into k bins of near-equal size by GC fraction (sorted, then cut)."""
-    order = sorted(items, key=lambda r: r["gc"])
-    n = len(order)
-    return [order[i * n // k:(i + 1) * n // k] for i in range(k)]
+def bin_by_composition(items, k):
+    """Partition into k bins that minimise the worst within-bin mismatch.
+
+    Bins on the full A/C/G/T vector, NOT on GC. GC only equalises (C+G) against
+    (A+T): two oligos can share a GC fraction exactly and still differ by many
+    bases through A-vs-T or C-vs-G skew, and that skew is part of what the
+    mononucleotide shuffle preserves, so it is part of the criterion. Binning
+    by GC therefore does not control the quantity being reported.
+
+    Exhaustive over all medoid subsets of size k, assigning each oligo to its
+    nearest medoid and scoring by the worst within-bin pairwise mismatch. That
+    is C(n, k) subsets - 15,504 for 20 oligos in 5 bins - so it is exact for
+    this formulation and needs no seed. Minimising the worst within-bin
+    DIAMETER is NP-hard in general; this is the medoid heuristic, and the
+    number it reports is the true worst mismatch of the partition it found, so
+    the figure is honest even where a better partition exists.
+    """
+    n = len(items)
+    k = min(k, n)
+    best, best_score = None, None
+    for medoids in itertools.combinations(range(n), k):
+        bins = [[] for _ in medoids]
+        for i, r in enumerate(items):
+            j = min(range(k), key=lambda m: (
+                bases_wrong(r["mono"], items[medoids[m]]["mono"]), m))
+            bins[j].append(r)
+        score = 0
+        for b in bins:
+            for x, y in itertools.combinations(b, 2):
+                score = max(score, bases_wrong(x["mono"], y["mono"]))
+        if best_score is None or score < best_score:
+            best, best_score = [b for b in bins if b], score
+    return best
 
 
 def main() -> None:
@@ -196,7 +231,7 @@ def main() -> None:
     print(f"  pairwise mismatch if two oligos shared a panel: min {bw[0]}, "
           f"median {bw[len(bw) // 2]}, max {bw[-1]} bases of {L}")
 
-    print("\n  Worst mismatch inside a bin, binning by GC:")
+    print("\n  Worst mismatch inside a bin, binning on the A/C/G/T vector:")
     print(f"    {'bins':>5} {'worst mismatch':>16} {'as % of length':>15} "
           f"{'median dinuc TV':>16} {'null panels':>12}")
     within_bin_tv = {}
@@ -204,7 +239,7 @@ def main() -> None:
         if k > len(rows):
             continue
         worst, tvs_k = 0, []
-        for b in bin_by_gc(rows, k):
+        for b in bin_by_composition(rows, k):
             for x, y in itertools.combinations(b, 2):
                 worst = max(worst, bases_wrong(x["mono"], y["mono"]))
                 tvs_k.append(tv(x["dinuc"], y["dinuc"]))
