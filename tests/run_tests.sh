@@ -400,6 +400,87 @@ if python3 bin/place_protein.py --check-only --gro tests/out/place/sys.gro \
 fi
 echo "place_protein: gap >= 52 A under PBC, rigid, seeded; 3 refusals"
 
+echo "--- panel_composition: does the panel allow a shared null? ---"
+# The null is ~98% of a campaign's cost. Sharing a panel is only legitimate if
+# a shuffle of one oligo is a valid null for another, which under a
+# MONONUCLEOTIDE shuffle means matching A/C/G/T counts. These tests pin the
+# arithmetic that decision rests on.
+rm -rf tests/out/panelcomp && mkdir -p tests/out/panelcomp/fa
+python3 - <<'PYFIX'
+import random
+rng = random.Random(11)
+d = "tests/out/panelcomp/fa"
+# Six 60-mers: two with an identical count vector in different arrangements,
+# and one deliberately far from the rest in GC.
+specs = [("a", 30), ("b", 30), ("c", 28), ("d", 32), ("e", 34), ("f", 48)]
+for name, n_gc in specs:
+    bases = ["G"] * (n_gc // 2) + ["C"] * (n_gc - n_gc // 2)
+    rest = 60 - n_gc
+    bases += ["A"] * (rest // 2) + ["T"] * (rest - rest // 2)
+    rng.shuffle(bases)
+    open(f"{d}/{name}.fa", "w").write(f">{name}\n{''.join(bases)}\n")
+# make b an exact composition twin of a, different arrangement
+seq = open(f"{d}/a.fa").read().split("\n")[1]
+b = list(seq)
+while "".join(b) == seq:
+    rng.shuffle(b)
+open(f"{d}/b.fa", "w").write(f">b\n{''.join(b)}\n")
+PYFIX
+python3 bin/panel_composition.py --fasta tests/out/panelcomp/fa/*.fa \
+    --out tests/out/panelcomp/comp.tsv --pairs-out tests/out/panelcomp/pairs.tsv \
+    > /dev/null
+python3 bin/panel_composition.py --fasta tests/out/panelcomp/fa/*.fa \
+    > tests/out/panelcomp/report.txt
+python3 - <<'PYCHK'
+import csv
+rep = open("tests/out/panelcomp/report.txt").read()
+assert "a, b" in rep, "the planted identical-composition pair was not reported"
+comp = {r["sequence_id"]: r for r in
+        csv.DictReader(open("tests/out/panelcomp/comp.tsv"), delimiter="\t")}
+assert set(comp) == set("abcdef"), f"unexpected ids {sorted(comp)}"
+for sid, r in comp.items():
+    tot = sum(int(r[b]) for b in "ACGT")
+    assert tot == 60, f"{sid}: counts sum to {tot}, not 60"
+    gc = (int(r["C"]) + int(r["G"])) / 60
+    # gc_fraction is written to 4 decimals, so compare at that resolution.
+    assert abs(gc - float(r["gc_fraction"])) < 1e-4, f"{sid}: gc_fraction wrong"
+# a and b share a vector -> zero mismatch; a and f differ by 9 GC each side.
+pairs = {(p["oligo_a"], p["oligo_b"]): p for p in
+         csv.DictReader(open("tests/out/panelcomp/pairs.tsv"), delimiter="\t")}
+def get(x, y):
+    return pairs.get((x, y)) or pairs[(y, x)]
+assert int(get("a", "b")["bases_wrong"]) == 0, "identical composition must be 0"
+# a is GC 30/60, f is GC 48/60: 18 surplus GC, 18 missing AT -> 18 bases wrong
+assert int(get("a", "f")["bases_wrong"]) == 18, \
+    f"expected 18, got {get('a', 'f')['bases_wrong']}"
+assert abs(float(get("a", "f")["delta_gc"]) - 0.3) < 1e-6, "delta_gc wrong"
+print(f"  {len(pairs)} pairs; a/b mismatch 0, a/f mismatch 18 bases")
+PYCHK
+# Same seed, same report: the probe shuffles and the noise floor must not
+# drift between runs. Both runs take identical flags, since --out makes the
+# report name its output paths.
+python3 bin/panel_composition.py --fasta tests/out/panelcomp/fa/*.fa \
+    > tests/out/panelcomp/report2.txt
+cmp -s tests/out/panelcomp/report.txt tests/out/panelcomp/report2.txt || {
+    echo "FAIL: panel_composition is not reproducible at a fixed seed"; exit 1; }
+# Refusals: lowercase, blank line, non-ACGT, two records, a single oligo.
+printf '>x\nacgt\n' > tests/out/panelcomp/lower.fa
+printf '>x\nACGT\n\nACGT\n' > tests/out/panelcomp/blank.fa
+printf '>x\nACGTN\n' > tests/out/panelcomp/ambig.fa
+printf '>x\nACGT\n>y\nACGT\n' > tests/out/panelcomp/two.fa
+for bad in lower blank ambig two; do
+    if python3 bin/panel_composition.py \
+            --fasta "tests/out/panelcomp/$bad.fa" tests/out/panelcomp/fa/a.fa \
+            > /dev/null 2>&1; then
+        echo "FAIL: panel_composition accepted $bad.fa"; exit 1
+    fi
+done
+if python3 bin/panel_composition.py --fasta tests/out/panelcomp/fa/a.fa \
+        > /dev/null 2>&1; then
+    echo "FAIL: panel_composition accepted a single oligo"; exit 1
+fi
+echo "panel_composition: counts, mismatch arithmetic, seeded; 5 refusals"
+
 echo "--- enumerate_arms: every seed fits GENESIS's signed 32-bit iseed ---"
 # 400 jobs: with 32-bit seeds about half would exceed 2**31 - 1, which failed
 # the first real run at launch ("For input string") and would overflow atdyn.
