@@ -90,6 +90,20 @@ process GENESIS_SETUP {
     // prepared_structures sheet is the expected case, not an edge one.
     def cif_flag = cgas_pdb.name.toLowerCase() =~ /\.(cif|mmcif)(\.gz)?$/ ?
                    '--mmCIF ' : ''
+    // Shell start (params.cg_start_shell_max): with it, place_protein.py draws
+    // the start between the min gap and this distance from the DNA instead of
+    // anywhere in the box. Validated numerically because a value supplied on
+    // the command line arrives as a String, so `--cg_start_shell_max null`
+    // would otherwise be the four-letter string.
+    def shell_flag = ''
+    if (params.cg_start_shell_max != null) {
+        if (!params.cg_start_shell_max.toString().isNumber() ||
+            params.cg_start_shell_max.toString().toDouble() <= 0) {
+            error "params.cg_start_shell_max must be a positive number or null " +
+                  "(got: ${params.cg_start_shell_max})"
+        }
+        shell_flag = "--max-gap ${params.cg_start_shell_max} \\\n        "
+    }
     // The scripts carry a `#!/usr/bin/env julia` shebang, which needs julia on
     // PATH and ignores --project. Calling julia explicitly removes both
     // problems; inside a container the shebang is used as before.
@@ -319,7 +333,7 @@ ${idr_check}${pwmcos_block}
         --bead-map ${prefix}_bead_map.tsv \
         --box-angstrom ${params.cg_box_size} \
         --min-gap ${params.cg_start_min_gap ?: params.cg_cutoffdist_ele} \
-        2>&1 | tee -a ${prefix}_setup.log
+        ${shell_flag}2>&1 | tee -a ${prefix}_setup.log
 
     cat <<-VERSIONS > versions.yml
 	"${task.process}":
