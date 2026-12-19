@@ -48,6 +48,29 @@
 // with no DNA parameters and no error.
 process GENESIS_SETUP {
     label 'analysis'
+
+    // Hash input FILES BY CONTENT, not by name/size/timestamp.
+    //
+    // This is what makes a null panel extensible. BUILD_NULL_PANEL embeds
+    // params.null_shuffles in its script, so raising the shuffle count reruns
+    // it and regenerates every shuffle FASTA in a fresh work directory. The
+    // sequences themselves are unchanged - shuffle_panel.py draws shuffle k
+    // from a generator seeded by (seed, sequence_id, k), independent of S - but
+    // under Nextflow's default caching the regenerated files carry new
+    // timestamps, so every shuffle that had already been simulated was
+    // re-simulated. Measured in a stub run: going from 4 shuffles to 6 kept
+    // only the observed oligo's task and re-ran all four existing shuffles.
+    //
+    // With content hashing, shuffles 1..S cache and only the new ones run, so
+    // a campaign can be launched at one S and extended later without paying
+    // for the first S again.
+    //
+    // Only this process needs it. GENESIS_CG_RUN and everything downstream
+    // consume THIS task's outputs, which keep their work directory when it
+    // caches, so default hashing suffices for them. Confining it here also
+    // keeps content hashing off the large trajectories.
+    cache 'deep'
+
     // Unique per task: nextflow.config publishes top/ under a directory named
     // from this tag, so it must name the arm as well as the oligo.
     tag  "${sequence_id}/${arm}"
