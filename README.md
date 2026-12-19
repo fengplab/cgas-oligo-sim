@@ -166,6 +166,29 @@ The mononucleotide decision, its rationale and its limitation (it also changes
 dinucleotide steps, which 3SPN.2C reads as DNA shape) are recorded in the
 header of `modules/local/build_null_panel/main.nf`.
 
+#### Extending the null panel later
+
+A campaign can be launched at one shuffle count and deepened afterwards without
+paying for the first batch again. `shuffle_panel.py` draws shuffle *k* from a
+generator seeded by `(seed, sequence_id, k)`, independent of `S`, so shuffles
+1..S are the same sequences whatever `S` becomes; `GENESIS_SETUP` carries
+`cache 'deep'` so Nextflow matches them by content rather than by timestamp.
+Raise `--null_shuffles` and resume **in the same work directory**:
+
+```bash
+nextflow run main.nf -profile slurm -resume \
+    --null_shuffles 200 ... -work-dir <same work dir as before>
+```
+
+Only the new shuffles simulate. The same holds for raising `--null_replicates`,
+since a replicate's seed is keyed on its index rather than on the total.
+
+Two conditions: the work directory must still be there (it holds the
+trajectories, so budget for it on BeeGFS and do not clear it if you intend to
+extend), and the simulation parameters must be unchanged — altering
+`cg_nsteps`, `cg_box_size`, `cg_start_shell_max` or anything else the run task
+reads invalidates every trajectory, as it should.
+
 `null_replicates` defaults to `cg_replicates`. The threshold is a percentile of
 per-position **means**, so a null with fewer replicates is noisier, wider, and
 its percentile higher; a mismatched value is allowed with a warning.

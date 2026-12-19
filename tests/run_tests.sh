@@ -1026,5 +1026,34 @@ if python3 bin/replicate_pilot.py --occupancy tests/out/null/pilot_obs.tsv \
 fi
 echo "replicate_pilot: recovers the known variance components; grid overrun refused"
 
+echo "--- genesis_setup: content hashing, so a null panel stays extensible ---"
+# BUILD_NULL_PANEL embeds params.null_shuffles in its script, so raising the
+# shuffle count regenerates every shuffle FASTA in a fresh work directory. The
+# sequences are unchanged - shuffle_panel.py draws shuffle k from a generator
+# seeded by (seed, sequence_id, k), independent of S - but under Nextflow's
+# DEFAULT caching (name, size, timestamp) the new timestamps re-simulate
+# shuffles that were already done. `cache 'deep'` on GENESIS_SETUP hashes the
+# FASTA by content instead, so shuffles 1..S cache and only new ones run.
+# Measured by stub run: 4 -> 6 shuffles cached 5 of 7 setups and 11 of 15 runs,
+# against 1 and 3 without it.
+#
+# The suite does not drive Nextflow, so this is a regression guard on the
+# directive itself. Removing it would cost a whole null panel on the next
+# extension, and nothing else would complain.
+grep -q "^    cache 'deep'$" modules/local/genesis_setup/main.nf || {
+    echo "FAIL: GENESIS_SETUP has lost cache 'deep'; extending a null panel"
+    echo "      would re-simulate every shuffle already run"
+    exit 1; }
+# It belongs on GENESIS_SETUP alone: everything downstream consumes that task's
+# outputs, which keep their work directory when it caches, and content hashing
+# the trajectories would be wasteful.
+for m in genesis_cg_run extract_occupancy; do
+    if grep -q "cache 'deep'" "modules/local/$m/main.nf"; then
+        echo "FAIL: $m has cache 'deep'; it is only needed on GENESIS_SETUP"
+        exit 1
+    fi
+done
+echo "genesis_setup: cache 'deep' present, and confined to that process"
+
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
