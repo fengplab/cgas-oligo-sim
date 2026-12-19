@@ -1026,6 +1026,84 @@ if python3 bin/replicate_pilot.py --occupancy tests/out/null/pilot_obs.tsv \
 fi
 echo "replicate_pilot: recovers the known variance components; grid overrun refused"
 
+echo "--- calibrate_thresholds: the surface must predict the pipeline ---"
+# contact_cutoff is marked UNVERIFIED in nextflow.config and footprint_min has
+# never been calibrated. The calibrator sweeps both from one neighbour query,
+# which is only worth anything if each cell equals what extract_occupancy would
+# actually compute at that pair. This asserts exactly that, against the real
+# extractor, at nine threshold pairs spanning the interesting range. Appended at
+# the end of the file on purpose: three PRs in a row collided on a shared anchor
+# mid-file.
+rm -rf tests/out/calib && mkdir -p tests/out/calib/one tests/out/calib/eo
+python3 tests/make_run_health_fixture.py --outdir tests/out/calib/run \
+    --mode healthy --box 550 --replicates 3 --frames 40 > /dev/null
+cp tests/out/calib/run/genesis_cg_run/seqA_baseline_rep0.npz tests/out/calib/one/
+for cc in 10 12 14; do
+    for fp in 6 10 12; do
+        python3 bin/extract_occupancy.py \
+            --trajectory tests/out/calib/one/seqA_baseline_rep0.npz \
+            --bead-map tests/out/calib/run/bead_map.tsv \
+            --sequence-id seqA --replicate 0 --arm baseline \
+            --contact-cutoff "$cc" --footprint-min "$fp" \
+            --equil-frac 0.2 --min-frames 10 \
+            --out-occupancy tests/out/calib/eo/o.tsv \
+            --out-contacts tests/out/calib/eo/c.tsv \
+            --out-orientation tests/out/calib/eo/or.tsv \
+            --out-summary tests/out/calib/eo/s.json > /dev/null
+        python3 bin/calibrate_thresholds.py --run-dir tests/out/calib/one \
+            --bead-map tests/out/calib/run/bead_map.tsv --box-angstrom 550 \
+            --cutoffs "$cc" --footprints "$fp" \
+            --out-grid tests/out/calib/grid_one.tsv > /dev/null
+        python3 - "$cc" "$fp" <<'PYCMP'
+import csv, json, sys
+cc, fp = sys.argv[1], sys.argv[2]
+want = json.load(open("tests/out/calib/eo/s.json"))["frames_with_binding_frac"]
+got = float(list(csv.DictReader(open("tests/out/calib/grid_one.tsv"),
+                               delimiter="\t"))[0]["frames_with_binding_frac"])
+assert abs(want - got) < 1e-5, (
+    f"cutoff {cc}, footprint {fp}: calibrate says {got}, extract_occupancy "
+    f"says {want}. The sweep no longer predicts the pipeline.")
+PYCMP
+    done
+done
+# The surface must actually vary, or the comparison above is vacuous.
+python3 bin/calibrate_thresholds.py \
+    --run-dir tests/out/calib/run/genesis_cg_run \
+    --bead-map tests/out/calib/run/bead_map.tsv --box-angstrom 550 \
+    --out-grid tests/out/calib/grid.tsv --out-distances tests/out/calib/dist.tsv \
+    > tests/out/calib/report.txt
+python3 - <<'PYCHK'
+import csv
+rows = list(csv.DictReader(open("tests/out/calib/grid.tsv"), delimiter="\t"))
+vals = {float(r["frames_with_binding_frac"]) for r in rows}
+assert len(rows) == 35, f"expected 5 cutoffs x 7 footprints = 35 cells, got {len(rows)}"
+assert len(vals) > 3, (
+    "the occupancy surface is nearly constant across the whole grid, so the "
+    "cross-check above proves nothing about sensitivity")
+rep = open("tests/out/calib/report.txt").read()
+assert "minimum-image disagreement" in rep, "the PBC comparison is not reported"
+assert "extract_occupancy.py's own default is 10.0" in rep, \
+    "the config/default mismatch is no longer surfaced"
+d = list(csv.DictReader(open("tests/out/calib/dist.tsv"), delimiter="\t"))
+assert len(d) == 96, f"expected 3 x 32 analysed frames, got {len(d)}"
+print(f"  9/9 threshold pairs match extract_occupancy; {len(vals)} distinct "
+      f"values across 35 cells")
+PYCHK
+# Refusals: an equil_frac that leaves nothing, and a run directory with no
+# trajectories.
+if python3 bin/calibrate_thresholds.py --run-dir tests/out/calib/one \
+        --bead-map tests/out/calib/run/bead_map.tsv --box-angstrom 550 \
+        --equil-frac 1.0 > /dev/null 2>&1; then
+    echo "FAIL: --equil-frac 1.0 was accepted"; exit 1
+fi
+mkdir -p tests/out/calib/empty
+if python3 bin/calibrate_thresholds.py --run-dir tests/out/calib/empty \
+        --bead-map tests/out/calib/run/bead_map.tsv --box-angstrom 550 \
+        > /dev/null 2>&1; then
+    echo "FAIL: a run directory with no trajectories was accepted"; exit 1
+fi
+echo "calibrate_thresholds: surface matches extract_occupancy at 9 pairs; 2 refusals"
+
 echo "--- genesis_setup: content hashing, so a null panel stays extensible ---"
 # BUILD_NULL_PANEL embeds params.null_shuffles in its script, so raising the
 # shuffle count regenerates every shuffle FASTA in a fresh work directory. The

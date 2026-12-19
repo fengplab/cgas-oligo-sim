@@ -143,6 +143,69 @@ thresholds that are judgement calls — `--pair-break-factor`,
 `--max-broken-frac`, `--max-multi-image-frac` — and the distributions print
 either way, so the judgement stays yours.
 
+#### Setting the measurement thresholds from the smoke run
+
+`contact_cutoff` is marked `UNVERIFIED` in `nextflow.config` and `footprint_min`
+has never been calibrated, yet both gate every occupancy number downstream.
+`bin/calibrate_thresholds.py` reports what each choice would produce:
+
+```bash
+# cluster, login node
+python3 bin/calibrate_thresholds.py \
+    --run-dir <publish-dir>/smoke/genesis_cg_run \
+    --bead-map <publish-dir>/smoke/genesis_setup/<prefix>_bead_map.tsv \
+    --box-angstrom 550 --equil-frac 0.2 \
+    --out-grid docs/threshold_surface.tsv \
+    --out-distances docs/contact_distances.tsv \
+    2>&1 | tee logs/calibrate_thresholds_$(date +%Y%m%d-%H%M%S).log
+```
+
+It gives three things: the protein–DNA contact-distance distribution, which is
+what a cutoff has to be chosen against; the footprint-size distribution at each
+candidate cutoff, since footprint depends on the cutoff and the two cannot be
+chosen independently; and the **occupancy surface** over the
+`contact_cutoff × footprint_min` grid — the pipeline's headline number at each
+pair. A threshold the result is insensitive to needs no argument; one it is
+sensitive to needs a recorded reason.
+
+The sweep is not a reimplementation: it imports `contiguous_runs` and
+`load_frames` from `extract_occupancy`, and the test suite asserts each grid
+cell equals what `extract_occupancy` actually computes at that pair, at nine
+threshold pairs. If the two ever diverge the suite fails.
+
+It also reports whether contact measured on raw coordinates — which is what
+`extract_occupancy` does — ever disagrees with contact under the minimum-image
+convention. A protein that wanders across a periodic boundary and binds a copy
+of the DNA is currently scored as **not in contact**. Whether that is a defect
+or intended is a scientific question; the number is reported so it can be
+settled from data.
+
+#### Interface RMSD, and why it is not in that script
+
+`rmsd_cutoff` has no default and the config says it must be set.
+`bin/cluster_poses.py --report-only` already emits pairwise-RMSD percentiles and
+a nine-point cutoff sweep, so this needs wiring rather than new arithmetic:
+
+```bash
+# cluster, login node. --rmsd-cutoff is required even in report-only mode;
+# the value is ignored while reporting.
+python3 bin/cluster_poses.py --report-only \
+    --npz <pose.npz> --site-id <site> --sequence-id <seq> \
+    --contacts <contacts.tsv> --rmsd-cutoff 1 --min-frames 10 \
+    --out-pdb /dev/null --out-clusters /dev/null \
+    --out-summary docs/rmsd_sweep.json \
+    2>&1 | tee logs/rmsd_sweep_$(date +%Y%m%d-%H%M%S).log
+```
+
+**This cannot be driven from a simulation smoke run.** Poses enter the pipeline
+through the `--poses` samplesheet as an independent input; no step converts a
+trajectory into a pose `npz`, and the two contacts schemas differ
+(`cluster_poses` expects `site_id` and `position`, `extract_occupancy` writes
+`sequence_id`, `arm`, `replicate` and `nt_position`). So the RMSD sweep runs on
+whatever pose set you supply. Turning simulation trajectories into poses would
+be a new step and a scientific decision about which frames constitute a pose —
+not a calibration.
+
 It fails if any start sits outside its own recorded window, if the shell is not
 the one you expected (`--expect-max` catches a run whose `cg_start_shell_max`
 was silently unset), or if there are no placement records at all. With
