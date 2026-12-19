@@ -91,10 +91,16 @@ once the start is on a shell the box only has to keep the periodic copies clear.
 a run whose starts did not land where they were meant to. Run a short job first
 and check it before committing CPU hours:
 
+Size it so that some replicates bind. At a ~35% bound rate five replicates
+bind about twice, which proves the plumbing and tells you nothing downstream of
+binding, so the checks below need roughly **30 observed replicates on one
+oligo plus a few shuffles** — about 130 runs, a few hours' wall time against a
+campaign of ten thousand.
+
 ```bash
-# cluster, from the project directory on BeeGFS. Five replicates, no null.
-nextflow run main.nf -profile slurm --simulate_only \
-    --cg_replicates 5 --null_shuffles 0 \
+# cluster, from the project directory on BeeGFS
+nextflow run main.nf -profile slurm \
+    --cg_replicates 30 --null_shuffles 5 --null_replicates 20 \
     --outdir <publish-dir>/smoke -work-dir work_smoke
 
 # cluster, login node. Fails if the starts are not on the shell.
@@ -103,10 +109,39 @@ python3 bin/check_placement.py \
     --occ-dir <publish-dir>/smoke/extract_occupancy \
     --expect-min 52 --expect-max 80 \
     2>&1 | tee logs/check_placement_$(date +%Y%m%d-%H%M%S).log
+
+# cluster, login node. The faults that leave plausible output behind.
+python3 bin/check_run_health.py \
+    --run-dir <publish-dir>/smoke/genesis_cg_run \
+    --occ-dir <publish-dir>/smoke/extract_occupancy \
+    --bead-map <publish-dir>/smoke/genesis_setup/<prefix>_bead_map.tsv \
+    --box-angstrom 550 --cutoff-ele 52 --contact-cutoff 12 \
+    --equil-frac 0.2 --nsteps 3000000 --crdout-period 10000 \
+    --out <publish-dir>/smoke/run_health.tsv \
+    2>&1 | tee logs/check_run_health_$(date +%Y%m%d-%H%M%S).log
 ```
 
 A separate `-work-dir` keeps the smoke run from seeding the campaign's cache
-with five-replicate tasks.
+with thirty-replicate tasks.
+
+#### What `check_run_health.py` looks for
+
+Everything in the first pilot exited zero. These are the failures that leave
+plausible output:
+
+| check | why it is not caught elsewhere |
+| - | - |
+| **Duplex integrity** | nothing checks the oligo is still a duplex. Occupancy against a melted oligo looks normal. Pairs are compared against their own first-frame distance, so no literature constant is needed; terminal fraying is reported apart from interior melting |
+| **Periodic self-interaction** | the 52 A gap holds only at step 0. Touching one periodic copy is physically fine; touching **two at once**, or the DNA touching its own image, is a finite-size artifact that produces an ordinary-looking trajectory |
+| **Binding vs the equilibration cut** | with a 52-80 A shell start most arrivals land inside the discarded leading `equil_frac`, so replicates can be already bound when measurement begins and the observable shifts from "does it bind" to "does it stay bound" |
+| **Output completeness** | a replicate missing a trajectory, log, placement record or summary shrinks n with no error |
+| **Seed and start uniqueness** | a shared seed or identical start duplicates a trajectory and inflates apparent n |
+| **Frame count** | `extract_occupancy` refuses only fewer than `min_frames_occ` analysed frames, so a trajectory truncated to half its length passes silently |
+
+Bookkeeping faults always fail. The two physics checks fail only past
+thresholds that are judgement calls — `--pair-break-factor`,
+`--max-broken-frac`, `--max-multi-image-frac` — and the distributions print
+either way, so the judgement stays yours.
 
 It fails if any start sits outside its own recorded window, if the shell is not
 the one you expected (`--expect-max` catches a run whose `cg_start_shell_max`
