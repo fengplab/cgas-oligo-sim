@@ -534,6 +534,75 @@ if python3 bin/check_placement.py --placement-dir tests/out/placechk/run \
 fi
 echo "check_placement: window, shell and bound rate checked; 3 refusals"
 
+echo "--- check_run_health: the faults that leave plausible output ---"
+# The first pilot exited zero on every one of 2,124 tasks and still could not
+# answer its question. These are the failures that look fine: a melted duplex,
+# a protein bridging periodic copies, binding that starts inside the discarded
+# equilibration window, and bookkeeping that shrinks n without an error. Each
+# fixture mode plants exactly one, so a mode that is NOT caught is a real gap.
+rm -rf tests/out/runhealth && mkdir -p tests/out/runhealth
+rh_check() {  # mode, box, expected exit
+    python3 tests/make_run_health_fixture.py --outdir "tests/out/runhealth/$1" \
+        --mode "$1" --box "$2" --replicates 3 --frames 40 > /dev/null
+    local box="$2"
+    [ "$1" = self_image ] && box=230.6
+    set +e
+    python3 bin/check_run_health.py \
+        --run-dir "tests/out/runhealth/$1/genesis_cg_run" \
+        --occ-dir "tests/out/runhealth/$1/extract_occupancy" \
+        --bead-map "tests/out/runhealth/$1/bead_map.tsv" \
+        --box-angstrom "$box" --cutoff-ele 52 --contact-cutoff 12 \
+        --nsteps 400000 --crdout-period 10000 \
+        --out "tests/out/runhealth/$1/per_replicate.tsv" \
+        > "tests/out/runhealth/$1/report.txt" 2>&1
+    local got=$?
+    set -e
+    if [ "$got" -ne "$3" ]; then
+        echo "FAIL: check_run_health on '$1' exited $got, expected $3"
+        cat "tests/out/runhealth/$1/report.txt"
+        exit 1
+    fi
+}
+# A clean run must pass, or every failure below proves nothing.
+rh_check healthy 260 0
+# Physics faults, each over its threshold.
+rh_check melting 260 1
+rh_check bridging 260 1
+rh_check self_image 260 1
+# Bookkeeping faults.
+rh_check truncated 260 1
+rh_check dup_seed 260 1
+rh_check dup_start 260 1
+rh_check no_traj 260 1
+# Binding before the equilibration cut is a FINDING, not a failure: the run is
+# sound, the observable has shifted. It must be reported and must not fail.
+rh_check already_bound 260 0
+grep -q "before the equilibration cut" \
+    tests/out/runhealth/already_bound/report.txt || {
+    echo "FAIL: binding before the equilibration cut was not reported"; exit 1; }
+python3 - <<'PYCHK'
+h = open("tests/out/runhealth/healthy/report.txt").read()
+m = open("tests/out/runhealth/melting/report.txt").read()
+a = open("tests/out/runhealth/already_bound/report.txt").read()
+# The healthy run must reach contact, or check 3 is untested by it.
+assert "reached contact at all (from frame 0): 3/3" in h, \
+    "healthy fixture never made contact; check 3 is not being exercised"
+assert "already in contact at the first ANALYSED frame: 0/3" in h, h
+assert "already in contact at the first ANALYSED frame: 3/3" in a, a
+# Melting must separate interior from terminal: the fixture leaves the
+# outermost two pairs at each end intact, so a check that lumped them together
+# would not show 100% / 0%.
+assert "interior pairs broken in the final frame: median 100.0%" in m, m
+assert "terminal pairs (outermost 2 each end) broken: median 0.0%" in m, m
+import csv
+rows = list(csv.DictReader(open("tests/out/runhealth/healthy/per_replicate.tsv"),
+                           delimiter="\t"))
+assert len(rows) == 3, f"expected 3 per-replicate rows, got {len(rows)}"
+assert all(int(r["frames"]) == 40 for r in rows), "frame count not recorded"
+print("  healthy passes; 7 fault modes caught; 1 finding reported")
+PYCHK
+echo "check_run_health: 3 physics faults, 4 bookkeeping faults, 1 finding"
+
 echo "--- enumerate_arms: every seed fits GENESIS's signed 32-bit iseed ---"
 # 400 jobs: with 32-bit seeds about half would exceed 2**31 - 1, which failed
 # the first real run at launch ("For input string") and would overflow atdyn.
