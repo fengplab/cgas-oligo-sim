@@ -143,6 +143,50 @@ thresholds that are judgement calls — `--pair-break-factor`,
 `--max-broken-frac`, `--max-multi-image-frac` — and the distributions print
 either way, so the judgement stays yours.
 
+#### Running the smoke test and the campaign as one job
+
+`scripts/run_gated_campaign.sh` runs the smoke, applies the gates, and rolls
+into the campaign only if they pass — so the two do not need a person between
+them:
+
+```bash
+# cluster, from the project directory on BeeGFS
+sbatch scripts/run_gated_campaign.sh \
+    --smoke-oligos data/smoke_oligo.tsv \
+    --oligos data/oligos.tsv \
+    --prepared-structures data/prepared_structures.tsv \
+    --panel data/panel.tsv \
+    --structures config/structures.tsv \
+    --outdir <publish-dir>/k4 \
+    --work-dir work_k4 \
+    --replicates 100 --shuffles 50 --null-replicates 20
+```
+
+`--smoke-oligos` is a **one-row** copy of `--oligos`: the smoke runs every
+oligo in the sheet it is given, so a single row keeps 30 replicates at 30 runs
+rather than 30 per oligo. The script refuses a longer sheet, and refuses a row
+that does not appear verbatim in `--oligos`, because the campaign would then
+re-simulate the smoke instead of resuming it.
+
+What gates and what does not:
+
+| stage | behaviour on failure |
+| - | - |
+| `check_placement` | **stops.** Starts off the shell invalidate the design |
+| `check_run_health` | **stops.** A melted duplex, a periodic artifact, duplicate seeds or a truncated trajectory invalidate the data |
+| bound rate below `--min-bound-rate` (default 0.20) | **stops.** Replicates where cGAS never touches the DNA carry no information about sequence, so the campaign would be underpowered however long it ran |
+| `calibrate_thresholds` | **logs a warning and continues.** `contact_cutoff` and `footprint_min` enter only the analysis steps, so the surface can be read later and extraction re-run against the same trajectories with `-resume` |
+
+Both stages share one work directory, so the smoke's replicates become the
+campaign's first replicates. **Do not clear `.nextflow/` or the work directory
+between them** — that cache is what links the two. Clear once beforehand if you
+want a fresh start. `--dry-run` prints every command without submitting
+anything.
+
+The header asks for `--mail-type=END`, the project convention. To be told
+specifically when a gate stops the job, submit with
+`sbatch --mail-type=END,FAIL`.
+
 #### Setting the measurement thresholds from the smoke run
 
 `contact_cutoff` is marked `UNVERIFIED` in `nextflow.config` and `footprint_min`

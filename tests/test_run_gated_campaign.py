@@ -1,0 +1,235 @@
+"""Tests for scripts/run_gated_campaign.sh, using fakes on PATH.
+
+The script's whole job is to refuse to start a multi-day campaign when a gate
+fails, and to start it when they pass. That is behaviour no amount of reading
+confirms, so each test fakes `nextflow` and the check scripts, runs the real
+launcher, and asserts whether the campaign invocation happened.
+
+Nothing here touches Slurm, a container, or a real trajectory: `module` is
+faked too, and --profile is set to something inert.
+"""
+import os
+import shutil
+import stat
+import subprocess
+
+import pytest
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPT = os.path.join(REPO, "scripts", "run_gated_campaign.sh")
+BASH = shutil.which("bash")
+
+FAKE_NEXTFLOW = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_NF_CALLS"
+# Publish just enough for the gates to have something to read.
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "--outdir" ] && out="$a"; prev="$a"; done
+mkdir -p "$out/genesis_cg_run" "$out/extract_occupancy" "$out/genesis_setup"
+if [ ! -f "$out/genesis_setup/seqA_baseline_bead_map.tsv" ]; then
+    printf 'bead_index\\trole\\tnt_index\\tstrand\\tcopy\\n0\\tdna\\t1\\t1\\t1\\n' \\
+        > "$out/genesis_setup/seqA_baseline_bead_map.tsv"
+fi
+exit "${FAKE_NF_EXIT:-0}"
+"""
+
+# The launcher invokes these with `python3 bin/<name>.py`, as it must for the
+# real ones, so the fakes are Python rather than shell.
+FAKE_CHECK = """#!/usr/bin/env python3
+import os
+import sys
+
+name = os.path.basename(sys.argv[0])
+if name.endswith(".py"):
+    name = name[:-3]
+with open(os.environ["FAKE_CHECK_CALLS"], "a") as fh:
+    fh.write(name + " " + " ".join(sys.argv[1:]) + "\\n")
+print(name + " ran")
+sys.exit(int(os.environ.get("FAKE_" + name + "_EXIT", "0")))
+"""
+
+FAKE_MODULE = "#!/usr/bin/env bash\nexit 0\n"
+
+
+def write_exec(path, body):
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+@pytest.fixture
+def env(tmp_path):
+    """A project directory with the launcher, fake tools, and fake samplesheets."""
+    root = tmp_path / "proj"
+    (root / "scripts").mkdir(parents=True)
+    (root / "bin").mkdir()
+    (root / "data").mkdir()
+    (root / "logs").mkdir()
+    shutil.copy(SCRIPT, root / "scripts" / "run_gated_campaign.sh")
+
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    write_exec(bindir / "nextflow", FAKE_NEXTFLOW)
+    write_exec(bindir / "module", FAKE_MODULE)
+    for name in ("check_placement.py", "check_run_health.py",
+                 "calibrate_thresholds.py"):
+        write_exec(root / "bin" / name, FAKE_CHECK)
+
+    # One oligo in the smoke sheet, and the same row in the campaign sheet.
+    header = "sequence_id\tlineage_id\tfasta\n"
+    row_a = "seqA\tlinA\t/tmp/a.fa\n"
+    row_b = "seqB\tlinB\t/tmp/b.fa\n"
+    (root / "data" / "smoke.tsv").write_text(header + row_a)
+    (root / "data" / "oligos.tsv").write_text(header + row_a + row_b)
+    for name in ("prepared.tsv", "panel.tsv", "structures.tsv"):
+        (root / "data" / name).write_text("x\n")
+
+    environ = dict(os.environ)
+    environ["PATH"] = f"{bindir}:{environ['PATH']}"
+    environ["FAKE_NF_CALLS"] = str(tmp_path / "nf_calls.txt")
+    environ["FAKE_CHECK_CALLS"] = str(tmp_path / "check_calls.txt")
+    return root, tmp_path, environ
+
+
+def run(env, extra=None, occupancy=None):
+    root, tmp_path, environ = env
+    outdir = tmp_path / "out"
+    args = [BASH, "scripts/run_gated_campaign.sh",
+            "--smoke-oligos", "data/smoke.tsv",
+            "--oligos", "data/oligos.tsv",
+            "--prepared-structures", "data/prepared.tsv",
+            "--panel", "data/panel.tsv",
+            "--structures", "data/structures.tsv",
+            "--outdir", str(outdir),
+            "--work-dir", str(tmp_path / "work"),
+            "--profile", "test"]
+    if extra:
+        args += extra
+    if occupancy is not None:
+        # Pre-create the summaries the bound-rate gate reads. The fake
+        # nextflow makes the directory; this fills it.
+        occ = outdir / "extract_occupancy"
+        occ.mkdir(parents=True, exist_ok=True)
+        import json
+        for i, bound in enumerate(occupancy):
+            (occ / f"seqA_baseline_rep{i}_occupancy_summary.json").write_text(
+                json.dumps({"sequence_id": "seqA", "arm": "baseline",
+                            "replicate": i, "no_binding_events": not bound}))
+    return subprocess.run(args, cwd=root, env=environ, capture_output=True,
+                          text=True)
+
+
+def nf_calls(env):
+    path = env[2]["FAKE_NF_CALLS"]
+    return open(path).read().splitlines() if os.path.exists(path) else []
+
+
+def test_help_hides_sbatch_directives(env):
+    root, _, environ = env
+    r = subprocess.run([BASH, "scripts/run_gated_campaign.sh", "--help"],
+                       cwd=root, env=environ, capture_output=True, text=True)
+    assert r.returncode == 0
+    assert "SBATCH" not in r.stdout
+    assert "Smoke run, then gates" in r.stdout
+
+
+def test_happy_path_runs_smoke_then_campaign(env):
+    r = run(env, occupancy=[True] * 10 + [False] * 10)   # 50% bound
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = nf_calls(env)
+    assert len(calls) == 2, f"expected a smoke and a campaign call, got {calls}"
+    smoke, campaign = calls
+    assert "--cg_replicates 30" in smoke and "data/smoke.tsv" in smoke
+    assert "-resume" not in smoke, "the smoke must not resume anything"
+    assert "--cg_replicates 100" in campaign and "data/oligos.tsv" in campaign
+    assert "-resume" in campaign, "the campaign must resume the smoke's work"
+    # Both must share a work directory, or the smoke is wasted.
+    def work_dir(call):
+        return call.split("-work-dir ")[1].split()[0]
+    assert work_dir(smoke) == work_dir(campaign)
+
+
+@pytest.mark.parametrize("gate", ["check_placement", "check_run_health"])
+def test_a_failed_gate_stops_before_the_campaign(env, gate):
+    env[2][f"FAKE_{gate}_EXIT"] = "1"
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode != 0
+    assert len(nf_calls(env)) == 1, \
+        f"{gate} failed but the campaign was still launched"
+
+
+def test_calibration_failure_does_not_stop_the_campaign(env):
+    # contact_cutoff and footprint_min enter only the analysis steps, so the
+    # campaign is not invalidated by a failed calibration.
+    env[2]["FAKE_calibrate_thresholds_EXIT"] = "1"
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(nf_calls(env)) == 2, "calibration is a report, not a gate"
+    assert "WARNING: calibrate_thresholds failed" in r.stdout
+
+
+def test_low_bound_rate_stops_before_the_campaign(env):
+    r = run(env, occupancy=[True] + [False] * 19,        # 5% bound
+            extra=["--min-bound-rate", "0.20"])
+    assert r.returncode != 0
+    assert "below --min-bound-rate" in r.stderr
+    assert len(nf_calls(env)) == 1, "an underpowered campaign was launched"
+
+
+def test_bound_rate_counts_only_observed_replicates(env):
+    # Shuffles must not dilute the observed rate: 10 bound observed and 40
+    # unbound shuffles is 100%, not 20%.
+    root, tmp_path, environ = env
+    occ = tmp_path / "out" / "extract_occupancy"
+    occ.mkdir(parents=True)
+    import json
+    for i in range(10):
+        (occ / f"seqA_baseline_rep{i}_occupancy_summary.json").write_text(
+            json.dumps({"sequence_id": "seqA", "arm": "baseline",
+                        "replicate": i, "no_binding_events": False}))
+    for i in range(40):
+        (occ / f"seqA__sh1_baseline_rep{i}_occupancy_summary.json").write_text(
+            json.dumps({"sequence_id": "seqA__sh1", "arm": "baseline",
+                        "replicate": i, "no_binding_events": True}))
+    r = run(env, extra=["--min-bound-rate", "0.50"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "bound rate 1.0000 (10 of 10 observed replicates)" in r.stdout
+
+
+def test_smoke_sheet_with_two_oligos_is_refused(env):
+    root, _, _ = env
+    (root / "data" / "smoke.tsv").write_text(
+        "sequence_id\tlineage_id\tfasta\nseqA\tlinA\t/tmp/a.fa\n"
+        "seqB\tlinB\t/tmp/b.fa\n")
+    r = run(env)
+    assert r.returncode != 0
+    assert "exactly ONE oligo" in r.stderr
+    assert nf_calls(env) == [], "nothing should run before the sheets check out"
+
+
+def test_smoke_row_absent_from_campaign_sheet_is_refused(env):
+    root, _, _ = env
+    (root / "data" / "smoke.tsv").write_text(
+        "sequence_id\tlineage_id\tfasta\nseqZ\tlinZ\t/tmp/z.fa\n")
+    r = run(env)
+    assert r.returncode != 0
+    assert "does not appear verbatim" in r.stderr
+    assert nf_calls(env) == []
+
+
+def test_nfs_work_dir_is_refused(env):
+    r = run(env, extra=["--work-dir", "/home/bradlem9/isilon/cGAS/work"])
+    assert r.returncode != 0
+    assert "must be on BeeGFS" in r.stderr
+    assert nf_calls(env) == []
+
+
+def test_dry_run_launches_nothing(env):
+    r = run(env, extra=["--dry-run"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert nf_calls(env) == []
+    assert "stage 1/5" in r.stdout and "starting the campaign" in r.stdout
+
+
+def test_unknown_argument_is_refused(env):
+    r = run(env, extra=["--not-a-flag"])
+    assert r.returncode != 0
+    assert "unknown argument" in r.stderr
