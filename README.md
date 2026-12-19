@@ -177,6 +177,20 @@ What gates and what does not:
 | bound rate below `--min-bound-rate` (default 0.20) | **stops.** Replicates where cGAS never touches the DNA carry no information about sequence, so the campaign would be underpowered however long it ran |
 | `calibrate_thresholds` | **logs a warning and continues.** `contact_cutoff` and `footprint_min` enter only the analysis steps, so the surface can be read later and extraction re-run against the same trajectories with `-resume` |
 
+The launcher passes `--simulate_only` by default, which stops after occupancy
+extraction. Without it `main.nf` requires `params.rmsd_cutoff`, which has no
+default because it can only be chosen *from* simulated poses — the campaign is
+the run that produces them. To continue into pose clustering and the ChIP
+comparison afterwards, re-run the same command without the flag and with
+`-resume`; every simulation task is reused. `--full-pipeline` turns it off, in
+which case supply `--rmsd_cutoff` after a bare `--`.
+
+Nextflow will warn that `null_replicates` differs from `cg_replicates`. That is
+deliberate — `R_null ≈ 20` is where the null's threshold noise flattens, so
+matching them costs about five times the compute for roughly 0.01 of threshold.
+The launcher says as much in its log so a returning reader does not take it for
+a fault.
+
 Both stages share one work directory, so the smoke's replicates become the
 campaign's first replicates. **Do not clear `.nextflow/` or the work directory
 between them** — that cache is what links the two. Clear once beforehand if you

@@ -63,6 +63,15 @@
 # so that 30 replicates is 30 runs, not 30 per oligo. Its row must be one of
 # the campaign's rows, byte for byte, or nothing caches.
 #
+# WHY --simulate_only IS PASSED BY DEFAULT. Without it main.nf requires
+# params.rmsd_cutoff, which has no default because it can only be chosen FROM
+# simulated poses - as main.nf puts it, requiring it up front "made the first
+# real run impossible". simulate_only stops after occupancy extraction, which is
+# exactly what this campaign produces. Re-running the same command later without
+# the flag, with -resume, reuses every simulation task and carries on into pose
+# clustering and the ChIP comparison. Pass --full-pipeline to turn it off, and
+# then supply --rmsd_cutoff yourself after --.
+#
 # Anything after a bare -- is passed to both nextflow invocations.
 
 set -euo pipefail
@@ -86,6 +95,7 @@ BOX=550; CUTOFF_ELE=52; CONTACT_CUTOFF=12; EQUIL_FRAC=0.2
 START_MIN_GAP=52; START_SHELL_MAX=80
 NSTEPS=3000000; CRDOUT_PERIOD=10000
 PROFILE=slurm
+SIMULATE_ONLY=1
 DRY_RUN=0
 PASSTHROUGH=""
 
@@ -115,6 +125,7 @@ while [ $# -gt 0 ]; do
         --nsteps) NSTEPS="$2"; shift 2 ;;
         --crdout-period) CRDOUT_PERIOD="$2"; shift 2 ;;
         --profile) PROFILE="$2"; shift 2 ;;
+        --full-pipeline) SIMULATE_ONLY=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; PASSTHROUGH="$*"; break ;;
@@ -168,8 +179,10 @@ run() {
 
 nf_run() {  # replicates, shuffles, null_replicates, extra...
     local reps="$1" shuf="$2" nullreps="$3" oligos="$4"; shift 4
-    # shellcheck disable=SC2086  # PASSTHROUGH is deliberately word-split
-    run nextflow run main.nf -profile "$PROFILE" \
+    local sim_flag=""
+    [ "$SIMULATE_ONLY" -eq 1 ] && sim_flag="--simulate_only"
+    # shellcheck disable=SC2086  # PASSTHROUGH and sim_flag are deliberately split
+    run nextflow run main.nf -profile "$PROFILE" $sim_flag \
         --oligos "$oligos" \
         --prepared_structures "$PREPARED" \
         --panel "$PANEL" \
@@ -191,6 +204,21 @@ say "workdir $WORKDIR"
 say "smoke   ${SMOKE_REPLICATES} replicates, ${SMOKE_SHUFFLES} shuffle(s) x ${SMOKE_NULL_REPLICATES}"
 say "campaign ${REPLICATES} replicates, ${SHUFFLES} shuffles x ${NULL_REPLICATES}"
 say "gates: placement, run health, bound rate >= ${MIN_BOUND_RATE}"
+if [ "$SIMULATE_ONLY" -eq 1 ]; then
+    say "mode: --simulate_only (stops after occupancy extraction; rerun without"
+    say "      it and with -resume to continue into pose clustering)"
+else
+    say "mode: full pipeline; main.nf will require --rmsd_cutoff"
+fi
+# Expected, not a fault: the power analysis puts the knee of the null's noise
+# at R_null ~ 20 against R_obs 100, so nextflow warns that the two differ. Said
+# here so a returning reader does not take it for a problem.
+if [ "$NULL_REPLICATES" != "$REPLICATES" ]; then
+    say "note: nextflow will warn that null_replicates (${NULL_REPLICATES})"
+    say "      differs from cg_replicates (${REPLICATES}). That is deliberate:"
+    say "      R_null ~ 20 is where the null's threshold noise flattens, so"
+    say "      matching them costs ~5x the compute for ~0.01 of threshold."
+fi
 
 if [ "$DRY_RUN" -eq 0 ]; then
     module load nextflow singularity

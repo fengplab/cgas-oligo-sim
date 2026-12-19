@@ -222,6 +222,36 @@ def test_nfs_work_dir_is_refused(env):
     assert nf_calls(env) == []
 
 
+def test_simulate_only_is_passed_by_default(env):
+    # Without it main.nf requires params.rmsd_cutoff, which has no default
+    # because it can only be chosen FROM simulated poses. A real run died 12
+    # seconds in for exactly this reason; the fake nextflow cannot catch it,
+    # since it validates nothing, so the flag is asserted here instead.
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = nf_calls(env)
+    assert len(calls) == 2
+    for call in calls:
+        assert "--simulate_only" in call, f"missing --simulate_only in: {call}"
+
+
+def test_full_pipeline_drops_simulate_only(env):
+    r = run(env, occupancy=[True] * 10, extra=["--full-pipeline"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    for call in nf_calls(env):
+        assert "--simulate_only" not in call
+    assert "will require --rmsd_cutoff" in r.stdout
+
+
+def test_passthrough_reaches_both_invocations(env):
+    r = run(env, occupancy=[True] * 10, extra=["--", "--rmsd_cutoff", "3.5"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = nf_calls(env)
+    assert len(calls) == 2
+    for call in calls:
+        assert "--rmsd_cutoff 3.5" in call
+
+
 def test_dry_run_launches_nothing(env):
     r = run(env, extra=["--dry-run"])
     assert r.returncode == 0, r.stdout + r.stderr
