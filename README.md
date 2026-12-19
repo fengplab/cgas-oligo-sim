@@ -162,6 +162,14 @@ sbatch scripts/run_gated_campaign.sh \
     --replicates 100 --shuffles 50 --null-replicates 20
 ```
 
+The smoke's *panel* is derived from `--smoke-oligos` automatically.
+`ENUMERATE_ARMS` enumerates arms from the panel, and `main.nf` fails the run if
+any enumerated `(oligo, arm)` cannot be joined to `--oligos` — so handing a
+four-oligo panel to a one-oligo smoke loses six of eight combinations and dies
+after `BUILD_NULL_PANEL`. The launcher also refuses, before launching anything,
+a `--panel` naming a `sequence_id` absent from `--oligos`. `--smoke-panel`
+overrides the derived file.
+
 `--smoke-oligos` is a **one-row** copy of `--oligos`: the smoke runs every
 oligo in the sheet it is given, so a single row keeps 30 replicates at 30 runs
 rather than 30 per oligo. The script refuses a longer sheet, and refuses a row
