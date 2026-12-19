@@ -170,6 +170,37 @@ header of `modules/local/build_null_panel/main.nf`.
 per-position **means**, so a null with fewer replicates is noisier, wider, and
 its percentile higher; a mismatched value is allowed with a warning.
 
+#### Could oligos share a null panel?
+
+Because every oligo gets its own shuffles, the null panel is the great bulk of
+a campaign's cost. Sharing one panel between similar oligos is the largest
+saving available, but it is only legitimate if a shuffle of oligo A is a valid
+null for oligo B. Under a **mononucleotide** shuffle that means their A/C/G/T
+counts must match — dinucleotide differences cannot affect exchangeability,
+because the shuffle randomises dinucleotides anyway.
+
+`bin/panel_composition.py` measures the mismatch a shared panel would
+introduce. It reports which oligos share an identical count vector (those can
+share a panel with no approximation at all), and for a proposed number of
+GC-binned panels the worst within-bin mismatch in **bases out of the oligo
+length** — the honest unit, since a shared panel means the null carries that
+many bases of the wrong type. It also reports dinucleotide distances against a
+sampling **noise floor**, because a 60-mer has only 59 dinucleotide steps over
+16 categories, so two samples of one distribution are already far apart by
+chance.
+
+```bash
+# cluster, login node, from the project directory on BeeGFS
+python3 bin/panel_composition.py \
+    --fasta <publish-dir>/prepare_sequences/*.fa \
+    --out docs/panel_composition.tsv \
+    --pairs-out docs/panel_composition_pairs.tsv \
+    2>&1 | tee logs/panel_composition_$(date +%Y%m%d-%H%M%S).log
+```
+
+It reports and decides nothing: whether a given mismatch is acceptable is a
+scientific judgement.
+
 **Cost.** `cg_replicates x (1 + null_shuffles)` simulations per oligo per arm:
 100 x 101 = 10,100 at the defaults, so 202,000 per arm for 20 oligos. Choose
 `cg_replicates` from a pilot first (below, *Choosing the replicate count*).
