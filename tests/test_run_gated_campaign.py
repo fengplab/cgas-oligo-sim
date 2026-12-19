@@ -79,8 +79,11 @@ def env(tmp_path):
     row_b = "seqB\tlinB\t/tmp/b.fa\n"
     (root / "data" / "smoke.tsv").write_text(header + row_a)
     (root / "data" / "oligos.tsv").write_text(header + row_a + row_b)
-    for name in ("prepared.tsv", "panel.tsv", "structures.tsv"):
+    for name in ("prepared.tsv", "structures.tsv"):
         (root / "data" / name).write_text("x\n")
+    # The campaign panel must name only oligos present in --oligos, or the run
+    # loses those arms at the join and main.nf fails.
+    (root / "data" / "panel.tsv").write_text("sequence_id\nseqA\nseqB\n")
 
     environ = dict(os.environ)
     environ["PATH"] = f"{bindir}:{environ['PATH']}"
@@ -220,6 +223,62 @@ def test_nfs_work_dir_is_refused(env):
     assert r.returncode != 0
     assert "must be on BeeGFS" in r.stderr
     assert nf_calls(env) == []
+
+
+def test_simulate_only_is_passed_by_default(env):
+    # Without it main.nf requires params.rmsd_cutoff, which has no default
+    # because it can only be chosen FROM simulated poses. A real run died 12
+    # seconds in for exactly this reason; the fake nextflow cannot catch it,
+    # since it validates nothing, so the flag is asserted here instead.
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = nf_calls(env)
+    assert len(calls) == 2
+    for call in calls:
+        assert "--simulate_only" in call, f"missing --simulate_only in: {call}"
+
+
+def test_full_pipeline_drops_simulate_only(env):
+    r = run(env, occupancy=[True] * 10, extra=["--full-pipeline"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    for call in nf_calls(env):
+        assert "--simulate_only" not in call
+    assert "will require --rmsd_cutoff" in r.stdout
+
+
+def test_passthrough_reaches_both_invocations(env):
+    r = run(env, occupancy=[True] * 10, extra=["--", "--rmsd_cutoff", "3.5"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = nf_calls(env)
+    assert len(calls) == 2
+    for call in calls:
+        assert "--rmsd_cutoff 3.5" in call
+
+
+def test_smoke_gets_a_one_oligo_panel(env):
+    # ENUMERATE_ARMS enumerates from the panel; handing the campaign's panel to
+    # a one-oligo smoke loses the other oligos' arms and kills the run. A real
+    # run died this way after BUILD_NULL_PANEL.
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    smoke, campaign = nf_calls(env)
+    smoke_panel = smoke.split("--panel ")[1].split()[0]
+    assert smoke_panel != "data/panel.tsv", \
+        "the smoke was handed the campaign's panel"
+    body = open(os.path.join(str(env[0]), smoke_panel)).read().split()
+    assert body == ["sequence_id", "seqA"], f"smoke panel holds {body}"
+    assert campaign.split("--panel ")[1].split()[0] == "data/panel.tsv"
+
+
+def test_panel_naming_an_absent_oligo_is_refused(env):
+    # The mirror of the bug above, for the campaign's own sheets.
+    root, _, _ = env
+    (root / "data" / "panel.tsv").write_text("sequence_id\nseqA\nseqZ\n")
+    r = run(env)
+    assert r.returncode != 0
+    assert "would lose those arms at the join" in r.stderr
+    assert "seqZ" in r.stderr
+    assert nf_calls(env) == [], "nothing should run before the sheets check out"
 
 
 def test_dry_run_launches_nothing(env):

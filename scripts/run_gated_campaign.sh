@@ -59,9 +59,24 @@
 #       --work-dir work_k4 \
 #       --replicates 100 --shuffles 50 --null-replicates 20
 #
+# The smoke's PANEL is derived from --smoke-oligos automatically, because
+# ENUMERATE_ARMS enumerates arms from the panel and main.nf fails the run if any
+# enumerated (oligo, arm) cannot be joined to --oligos. Handing the campaign's
+# four-oligo panel to a one-oligo smoke loses six of eight combinations and
+# dies. Pass --smoke-panel to override.
+#
 # --smoke-oligos is a ONE-ROW copy of --oligos: the smoke runs a single oligo
 # so that 30 replicates is 30 runs, not 30 per oligo. Its row must be one of
 # the campaign's rows, byte for byte, or nothing caches.
+#
+# WHY --simulate_only IS PASSED BY DEFAULT. Without it main.nf requires
+# params.rmsd_cutoff, which has no default because it can only be chosen FROM
+# simulated poses - as main.nf puts it, requiring it up front "made the first
+# real run impossible". simulate_only stops after occupancy extraction, which is
+# exactly what this campaign produces. Re-running the same command later without
+# the flag, with -resume, reuses every simulation task and carries on into pose
+# clustering and the ChIP comparison. Pass --full-pipeline to turn it off, and
+# then supply --rmsd_cutoff yourself after --.
 #
 # Anything after a bare -- is passed to both nextflow invocations.
 
@@ -77,7 +92,7 @@ usage() {
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-SMOKE_OLIGOS=""; OLIGOS=""; PREPARED=""; PANEL=""; STRUCTURES=""
+SMOKE_OLIGOS=""; OLIGOS=""; PREPARED=""; PANEL=""; SMOKE_PANEL=""; STRUCTURES=""
 OUTDIR=""; WORKDIR=""; BEAD_MAP=""
 SMOKE_REPLICATES=30; SMOKE_SHUFFLES=1; SMOKE_NULL_REPLICATES=5
 REPLICATES=100; SHUFFLES=50; NULL_REPLICATES=20
@@ -86,6 +101,7 @@ BOX=550; CUTOFF_ELE=52; CONTACT_CUTOFF=12; EQUIL_FRAC=0.2
 START_MIN_GAP=52; START_SHELL_MAX=80
 NSTEPS=3000000; CRDOUT_PERIOD=10000
 PROFILE=slurm
+SIMULATE_ONLY=1
 DRY_RUN=0
 PASSTHROUGH=""
 
@@ -95,6 +111,7 @@ while [ $# -gt 0 ]; do
         --oligos) OLIGOS="$2"; shift 2 ;;
         --prepared-structures) PREPARED="$2"; shift 2 ;;
         --panel) PANEL="$2"; shift 2 ;;
+        --smoke-panel) SMOKE_PANEL="$2"; shift 2 ;;
         --structures) STRUCTURES="$2"; shift 2 ;;
         --outdir) OUTDIR="$2"; shift 2 ;;
         --work-dir) WORKDIR="$2"; shift 2 ;;
@@ -115,6 +132,7 @@ while [ $# -gt 0 ]; do
         --nsteps) NSTEPS="$2"; shift 2 ;;
         --crdout-period) CRDOUT_PERIOD="$2"; shift 2 ;;
         --profile) PROFILE="$2"; shift 2 ;;
+        --full-pipeline) SIMULATE_ONLY=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; PASSTHROUGH="$*"; break ;;
@@ -145,6 +163,39 @@ grep -Fxq "$smoke_row" "$OLIGOS" || die \
     "the row in --smoke-oligos does not appear verbatim in --oligos, so the \
 campaign would re-simulate the smoke instead of resuming it"
 
+# ENUMERATE_ARMS enumerates arms from the PANEL, and main.nf fails the run if
+# any enumerated (oligo, arm) cannot be joined to --oligos. So every
+# sequence_id in a panel must appear in the oligos sheet it is paired with. A
+# four-oligo panel against a one-oligo smoke sheet loses six of eight
+# combinations and dies after BUILD_NULL_PANEL - minutes in, but only after a
+# scheduler round trip.
+panel_subset_of() {  # panel, oligos
+    awk -F'\t' 'NR==FNR{if (FNR > 1) have[$1]; next}
+                 FNR > 1 && !($1 in have) {print $1}' "$2" "$1"
+}
+
+# The smoke runs ONE oligo, so it needs a one-oligo panel. Derived from
+# --smoke-oligos rather than asked for, because a mismatch here is invisible
+# until the run dies.
+smoke_id=$(printf '%s' "$smoke_row" | cut -f1)
+if [ -z "$SMOKE_PANEL" ]; then
+    SMOKE_PANEL="${SMOKE_OLIGOS%.tsv}_panel.tsv"
+    if [ "$DRY_RUN" -eq 0 ]; then
+        printf 'sequence_id\n%s\n' "$smoke_id" > "$SMOKE_PANEL"
+    fi
+fi
+[ "$DRY_RUN" -eq 1 ] || [ -f "$SMOKE_PANEL" ] || die "$SMOKE_PANEL: no such file"
+
+if [ "$DRY_RUN" -eq 0 ]; then
+    for pair in "$SMOKE_PANEL:$SMOKE_OLIGOS" "$PANEL:$OLIGOS"; do
+        pnl=${pair%%:*}; olg=${pair#*:}
+        missing=$(panel_subset_of "$pnl" "$olg")
+        [ -z "$missing" ] || die "these sequence_id(s) are in $pnl but not in \
+$olg, so the run would lose those arms at the join and fail: \
+$(printf '%s' "$missing" | tr '\n' ' ')"
+    done
+fi
+
 case "$PWD" in
     /home/bradlem9/isilon/*)
         die "Launch from BeeGFS, not NFS (no file locking)" ;;
@@ -166,13 +217,15 @@ run() {
     "$@" 2>&1 | tee -a "$LOG"
 }
 
-nf_run() {  # replicates, shuffles, null_replicates, extra...
-    local reps="$1" shuf="$2" nullreps="$3" oligos="$4"; shift 4
-    # shellcheck disable=SC2086  # PASSTHROUGH is deliberately word-split
-    run nextflow run main.nf -profile "$PROFILE" \
+nf_run() {  # replicates, shuffles, null_replicates, oligos, panel, extra...
+    local reps="$1" shuf="$2" nullreps="$3" oligos="$4" panel="$5"; shift 5
+    local sim_flag=""
+    [ "$SIMULATE_ONLY" -eq 1 ] && sim_flag="--simulate_only"
+    # shellcheck disable=SC2086  # PASSTHROUGH and sim_flag are deliberately split
+    run nextflow run main.nf -profile "$PROFILE" $sim_flag \
         --oligos "$oligos" \
         --prepared_structures "$PREPARED" \
-        --panel "$PANEL" \
+        --panel "$panel" \
         --structures "$STRUCTURES" \
         --cg_replicates "$reps" \
         --null_shuffles "$shuf" \
@@ -190,7 +243,23 @@ say "outdir  $OUTDIR"
 say "workdir $WORKDIR"
 say "smoke   ${SMOKE_REPLICATES} replicates, ${SMOKE_SHUFFLES} shuffle(s) x ${SMOKE_NULL_REPLICATES}"
 say "campaign ${REPLICATES} replicates, ${SHUFFLES} shuffles x ${NULL_REPLICATES}"
+say "smoke panel ${SMOKE_PANEL} (oligo ${smoke_id})"
 say "gates: placement, run health, bound rate >= ${MIN_BOUND_RATE}"
+if [ "$SIMULATE_ONLY" -eq 1 ]; then
+    say "mode: --simulate_only (stops after occupancy extraction; rerun without"
+    say "      it and with -resume to continue into pose clustering)"
+else
+    say "mode: full pipeline; main.nf will require --rmsd_cutoff"
+fi
+# Expected, not a fault: the power analysis puts the knee of the null's noise
+# at R_null ~ 20 against R_obs 100, so nextflow warns that the two differ. Said
+# here so a returning reader does not take it for a problem.
+if [ "$NULL_REPLICATES" != "$REPLICATES" ]; then
+    say "note: nextflow will warn that null_replicates (${NULL_REPLICATES})"
+    say "      differs from cg_replicates (${REPLICATES}). That is deliberate:"
+    say "      R_null ~ 20 is where the null's threshold noise flattens, so"
+    say "      matching them costs ~5x the compute for ~0.01 of threshold."
+fi
 
 if [ "$DRY_RUN" -eq 0 ]; then
     module load nextflow singularity
@@ -199,7 +268,8 @@ fi
 
 # ---------------------------------------------------------------- stage 1
 say "=== stage 1/5: smoke run ==="
-nf_run "$SMOKE_REPLICATES" "$SMOKE_SHUFFLES" "$SMOKE_NULL_REPLICATES" "$SMOKE_OLIGOS"
+nf_run "$SMOKE_REPLICATES" "$SMOKE_SHUFFLES" "$SMOKE_NULL_REPLICATES" \
+    "$SMOKE_OLIGOS" "$SMOKE_PANEL"
 
 RUN_DIR="$OUTDIR/genesis_cg_run"
 OCC_DIR="$OUTDIR/extract_occupancy"
@@ -296,7 +366,7 @@ fi
 
 # ---------------------------------------------------------------- campaign
 say "=== gates passed: starting the campaign ==="
-nf_run "$REPLICATES" "$SHUFFLES" "$NULL_REPLICATES" "$OLIGOS" -resume
+nf_run "$REPLICATES" "$SHUFFLES" "$NULL_REPLICATES" "$OLIGOS" "$PANEL" -resume
 
 say "=== campaign finished ==="
 say "KEEP $WORKDIR: it holds the trajectories, and extending the null panel \

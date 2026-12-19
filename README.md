@@ -162,6 +162,14 @@ sbatch scripts/run_gated_campaign.sh \
     --replicates 100 --shuffles 50 --null-replicates 20
 ```
 
+The smoke's *panel* is derived from `--smoke-oligos` automatically.
+`ENUMERATE_ARMS` enumerates arms from the panel, and `main.nf` fails the run if
+any enumerated `(oligo, arm)` cannot be joined to `--oligos` — so handing a
+four-oligo panel to a one-oligo smoke loses six of eight combinations and dies
+after `BUILD_NULL_PANEL`. The launcher also refuses, before launching anything,
+a `--panel` naming a `sequence_id` absent from `--oligos`. `--smoke-panel`
+overrides the derived file.
+
 `--smoke-oligos` is a **one-row** copy of `--oligos`: the smoke runs every
 oligo in the sheet it is given, so a single row keeps 30 replicates at 30 runs
 rather than 30 per oligo. The script refuses a longer sheet, and refuses a row
@@ -176,6 +184,20 @@ What gates and what does not:
 | `check_run_health` | **stops.** A melted duplex, a periodic artifact, duplicate seeds or a truncated trajectory invalidate the data |
 | bound rate below `--min-bound-rate` (default 0.20) | **stops.** Replicates where cGAS never touches the DNA carry no information about sequence, so the campaign would be underpowered however long it ran |
 | `calibrate_thresholds` | **logs a warning and continues.** `contact_cutoff` and `footprint_min` enter only the analysis steps, so the surface can be read later and extraction re-run against the same trajectories with `-resume` |
+
+The launcher passes `--simulate_only` by default, which stops after occupancy
+extraction. Without it `main.nf` requires `params.rmsd_cutoff`, which has no
+default because it can only be chosen *from* simulated poses — the campaign is
+the run that produces them. To continue into pose clustering and the ChIP
+comparison afterwards, re-run the same command without the flag and with
+`-resume`; every simulation task is reused. `--full-pipeline` turns it off, in
+which case supply `--rmsd_cutoff` after a bare `--`.
+
+Nextflow will warn that `null_replicates` differs from `cg_replicates`. That is
+deliberate — `R_null ≈ 20` is where the null's threshold noise flattens, so
+matching them costs about five times the compute for roughly 0.01 of threshold.
+The launcher says as much in its log so a returning reader does not take it for
+a fault.
 
 Both stages share one work directory, so the smoke's replicates become the
 campaign's first replicates. **Do not clear `.nextflow/` or the work directory
