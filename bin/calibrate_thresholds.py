@@ -116,6 +116,12 @@ def main() -> None:
     ap.add_argument("--footprints", type=int, nargs="+",
                     default=[4, 6, 8, 10, 12, 14, 16],
                     help="candidate footprint_min values, nucleotides")
+    ap.add_argument("--raw-contacts", action="store_true",
+                    help="build the neighbour search on raw coordinates, as "
+                         "extract_occupancy did before it took the minimum-image "
+                         "convention. Pass it only to reproduce an older run; "
+                         "otherwise the surface would predict behaviour the "
+                         "pipeline no longer has.")
     ap.add_argument("--max-trajectories", type=int, default=40,
                     help="cap the trajectories read; 0 reads all")
     ap.add_argument("--out-grid", help="TSV of the occupancy surface")
@@ -135,6 +141,23 @@ def main() -> None:
 
     eo = _extract_occupancy()
     from scipy.spatial import cKDTree
+
+    # Match extract_occupancy's convention, or this surface predicts a pipeline
+    # that no longer exists. The raw-versus-minimum-image comparison reported
+    # below is separate: it measures how far apart the two conventions are on
+    # this run, whichever one the sweep uses.
+    use_min_image = not a.raw_contacts
+    box_edge = float(a.box_angstrom)
+    if use_min_image and max(cutoffs) >= box_edge / 2:
+        die(f"the largest --cutoffs value ({max(cutoffs):g} A) must be under "
+            f"half the box ({box_edge / 2:g} A)")
+
+    def fold(arr):
+        if not use_min_image:
+            return arr
+        w = np.mod(arr, box_edge)
+        w[w >= box_edge] = 0.0
+        return w
 
     role, nt, copy = read_bead_map(a.bead_map)
     dna_rows = np.where(role == "dna")[0]
@@ -175,14 +198,15 @@ def main() -> None:
         for fi, xyz in enumerate(frames):
             n_frames_total += 1
             dna_xyz = xyz[dna_rows]
-            tree = cKDTree(dna_xyz)            # raw coords, as the pipeline does
+            tree = (cKDTree(fold(dna_xyz), boxsize=box_edge) if use_min_image
+                    else cKDTree(dna_xyz))
             # distance per protein bead to its nearest DNA bead
-            d_raw, _ = tree.query(xyz[pro_rows])
-            raw_min = float(d_raw.min())
-            # the same under minimum image, for the boundary comparison
-            d = xyz[pro_rows][:, None, :] - dna_xyz[None, :, :]
-            d -= a.box_angstrom * np.round(d / a.box_angstrom)
-            mic_min = float(np.sqrt((d * d).sum(-1)).min())
+            # Both conventions, measured explicitly so the comparison below
+            # is independent of whichever one the sweep is using.
+            sep = xyz[pro_rows][:, None, :] - dna_xyz[None, :, :]
+            raw_min = float(np.sqrt((sep * sep).sum(-1)).min())
+            sep -= box_edge * np.round(sep / box_edge)
+            mic_min = float(np.sqrt((sep * sep).sum(-1)).min())
             mindist_raw.append(raw_min)
             mindist_mic.append(mic_min)
             if abs(raw_min - mic_min) > 1e-6:
@@ -192,14 +216,17 @@ def main() -> None:
                                    "min_dist_min_image": round(mic_min, 3)})
 
             # one neighbour query at the largest cutoff serves every cutoff
-            hits = tree.query_ball_point(xyz[pro_rows], r=rmax)
+            hits = tree.query_ball_point(fold(xyz[pro_rows]), r=rmax)
             for c in cutoffs:
                 touched_by_copy = {}
                 for bi, sub in zip(pro_rows, hits):
                     if not sub:
                         continue
                     cid = int(copy[bi])
-                    dd = np.linalg.norm(dna_xyz[sub] - xyz[bi], axis=1)
+                    sep = dna_xyz[sub] - xyz[bi]
+                    if use_min_image:
+                        sep -= box_edge * np.round(sep / box_edge)
+                    dd = np.linalg.norm(sep, axis=1)
                     keep = [j for j, dist in zip(sub, dd) if dist <= c]
                     if keep:
                         touched_by_copy.setdefault(cid, set()).update(

@@ -753,9 +753,13 @@ echo "--- extract_occupancy: synthetic trajectory with a known register ---"
 # catches beads ~2.5 nt beyond each end, which widens the CONTACT window but
 # must not move the register.
 python3 tests/make_occupancy_fixture.py --out-prefix tests/out/occfix
+# A box far larger than this fixture's 417 A extent, so the minimum-image
+# convention cannot wrap any pair and the expected register below is unchanged
+# by it. The convention itself is exercised further down, on a fixture built to
+# straddle a face.
 python3 bin/extract_occupancy.py \
     --trajectory tests/out/occfix.npz --bead-map tests/out/occfix.bead_map.tsv \
-    --sequence-id FIX_A --replicate 1 --arm baseline \
+    --sequence-id FIX_A --replicate 1 --arm baseline --box-angstrom 2000 \
     --out-occupancy tests/out/occfix.occupancy.tsv \
     --out-contacts tests/out/occfix.contacts.tsv \
     --out-orientation tests/out/occfix.orientation.tsv \
@@ -779,7 +783,7 @@ echo "--- extract_occupancy: a replicate that never binds is a VALID result ---"
 python3 tests/make_occupancy_fixture.py --out-prefix tests/out/occnb --bound-frac 0.0
 python3 bin/extract_occupancy.py \
     --trajectory tests/out/occnb.npz --bead-map tests/out/occnb.bead_map.tsv \
-    --sequence-id FIX_NB --replicate 1 \
+    --sequence-id FIX_NB --replicate 1 --box-angstrom 2000 \
     --out-occupancy tests/out/occnb.occupancy.tsv \
     --out-contacts tests/out/occnb.contacts.tsv \
     --out-orientation tests/out/occnb.orientation.tsv \
@@ -870,7 +874,8 @@ echo "--- extract_occupancy: bead-map mismatch must FAIL ---"
 head -250 tests/out/occfix.bead_map.tsv > tests/out/occfix.short.tsv
 if python3 bin/extract_occupancy.py \
     --trajectory tests/out/occfix.npz --bead-map tests/out/occfix.short.tsv \
-    --sequence-id X --replicate 1 --out-occupancy /dev/null --out-contacts /dev/null \
+    --sequence-id X --replicate 1 --box-angstrom 2000 \
+    --out-occupancy /dev/null --out-contacts /dev/null \
     --out-orientation /dev/null --out-summary /dev/null 2>/dev/null; then
     echo "FAIL: a bead map shorter than the trajectory was accepted"; exit 1
 fi
@@ -1053,7 +1058,7 @@ for cc in 10 12 14; do
             --bead-map tests/out/calib/run/bead_map.tsv \
             --sequence-id seqA --replicate 0 --arm baseline \
             --contact-cutoff "$cc" --footprint-min "$fp" \
-            --equil-frac 0.2 --min-frames 10 \
+            --equil-frac 0.2 --min-frames 10 --box-angstrom 550 \
             --out-occupancy tests/out/calib/eo/o.tsv \
             --out-contacts tests/out/calib/eo/c.tsv \
             --out-orientation tests/out/calib/eo/or.tsv \
@@ -1140,6 +1145,77 @@ for m in genesis_cg_run extract_occupancy; do
     fi
 done
 echo "genesis_setup: cache 'deep' present, and confined to that process"
+
+echo "--- extract_occupancy: contacts under the minimum-image convention ---"
+# GENESIS ran under PBC, so every force it computed used the nearest periodic
+# copy. Measuring contacts on raw coordinates contradicts that: a protein bound
+# across a box face reads as half a box away and is scored unbound. On a
+# 35-replicate smoke run the two measures disagreed in 40.67% of frames.
+#
+# Two things have to hold: the convention must change the answer where a
+# boundary is crossed, and must change NOTHING where one is not.
+rm -rf tests/out/micontact && mkdir -p tests/out/micontact
+occ_run() {  # fixture dir, tag, convention flag...
+    python3 bin/extract_occupancy.py \
+        --trajectory "$1/genesis_cg_run/seqA_baseline_rep0.npz" \
+        --bead-map "$1/bead_map.tsv" \
+        --sequence-id seqA --replicate 0 --arm baseline \
+        --contact-cutoff 12 --footprint-min 4 --equil-frac 0.2 --min-frames 10 \
+        --out-occupancy "tests/out/micontact/o_$2.tsv" \
+        --out-contacts "tests/out/micontact/c_$2.tsv" \
+        --out-orientation "tests/out/micontact/or_$2.tsv" \
+        --out-summary "tests/out/micontact/s_$2.json" \
+        "${@:3}" > /dev/null
+}
+# 1. Bound across a periodic face.
+python3 tests/make_run_health_fixture.py --outdir tests/out/micontact/across \
+    --mode across_boundary --box 550 --replicates 1 --frames 50 \
+    --n-bp 60 --n-protein 93 > /dev/null
+occ_run tests/out/micontact/across across_raw --raw-contacts
+occ_run tests/out/micontact/across across_mic --box-angstrom 550
+# 2. The ordinary case, where nothing crosses.
+python3 tests/make_run_health_fixture.py --outdir tests/out/micontact/near \
+    --mode healthy --box 550 --replicates 1 --frames 50 \
+    --n-bp 60 --n-protein 93 > /dev/null
+occ_run tests/out/micontact/near near_raw --raw-contacts
+occ_run tests/out/micontact/near near_mic --box-angstrom 550
+python3 - <<'PYCHK'
+import json
+raw = json.load(open("tests/out/micontact/s_across_raw.json"))
+mic = json.load(open("tests/out/micontact/s_across_mic.json"))
+assert raw["no_binding_events"] and raw["frames_with_binding_frac"] == 0.0, \
+    f"the across-boundary fixture should read as unbound on raw coords: {raw}"
+assert mic["frames_with_binding_frac"] > 0.9, \
+    f"minimum image should see that same protein bound: {mic}"
+print(f"  across a face: raw {raw['frames_with_binding_frac']} vs "
+      f"min-image {mic['frames_with_binding_frac']}")
+PYCHK
+# Where nothing crosses a boundary the two conventions must agree EXACTLY, or
+# the change is not a correction but an alteration.
+for f in o c or; do
+    cmp -s "tests/out/micontact/${f}_near_raw.tsv" \
+           "tests/out/micontact/${f}_near_mic.tsv" || {
+        echo "FAIL: ${f} differs between conventions with nothing across a face"
+        exit 1; }
+done
+cmp -s tests/out/micontact/s_near_raw.json tests/out/micontact/s_near_mic.json || {
+    echo "FAIL: the summary differs between conventions with nothing across a face"
+    exit 1; }
+# Refusals: no box given, and a cutoff that would reach two copies at once.
+if python3 bin/extract_occupancy.py \
+        --trajectory tests/out/micontact/near/genesis_cg_run/seqA_baseline_rep0.npz \
+        --bead-map tests/out/micontact/near/bead_map.tsv \
+        --sequence-id seqA --replicate 0 --arm baseline \
+        --contact-cutoff 12 --footprint-min 4 --equil-frac 0.2 --min-frames 10 \
+        --out-occupancy /dev/null --out-contacts /dev/null \
+        --out-orientation /dev/null --out-summary /dev/null > /dev/null 2>&1; then
+    echo "FAIL: minimum image was accepted without --box-angstrom"; exit 1
+fi
+if occ_run tests/out/micontact/near bad --box-angstrom 20 > /dev/null 2>&1; then
+    echo "FAIL: a contact cutoff past half the box was accepted"; exit 1
+fi
+echo "extract_occupancy: minimum image finds the across-face binding, agrees"
+echo "                   elsewhere byte for byte; 2 refusals"
 
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
