@@ -51,7 +51,13 @@ def build(mode, box, frames, n_bp, n_pro, seed):
             for i, (role, ntv, s, _) in enumerate(rows[:nd]):
                 if s == 2 and 3 <= ntv <= n_bp - 2:
                     dna[i, 1] -= 40.0 * t
-        if mode == "already_bound":
+        if mode == "across_boundary":
+            # Bound, but on the far side of a periodic face: raw arithmetic puts
+            # the protein most of a box away, minimum image puts it in contact.
+            # The DNA sits at x ~ 0, so a protein just inside the far face is
+            # a few angstrom from it across the boundary.
+            centre = np.array([box - (HALF_WIDTH + 8.0), 0.0, 0.0])
+        elif mode == "already_bound":
             centre = np.array([HALF_WIDTH + 8.0, 0.0, 0.0])
         elif mode == "bridging":
             # at the top end of the oligo, so the protein is within reach of
@@ -72,7 +78,7 @@ def main():
     ap.add_argument("--mode", required=True,
                     choices=["healthy", "melting", "bridging", "self_image",
                              "already_bound", "truncated", "dup_seed",
-                             "dup_start", "no_traj"])
+                             "dup_start", "no_traj", "across_boundary"])
     ap.add_argument("--box", type=float, default=550.0)
     ap.add_argument("--frames", type=int, default=50)
     ap.add_argument("--replicates", type=int, default=4)

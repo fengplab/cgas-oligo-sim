@@ -95,6 +95,15 @@ def main() -> None:
     ap.add_argument("--sequence-id", required=True)
     ap.add_argument("--replicate", type=int, required=True)
     ap.add_argument("--arm", default="baseline", help="arm label; never pool across arms")
+    ap.add_argument("--box-angstrom", type=float,
+                    help="params.cg_box_size. Required unless --raw-contacts: "
+                         "contacts are measured under the minimum-image "
+                         "convention, which needs the box edge.")
+    ap.add_argument("--raw-contacts", action="store_true",
+                    help="measure contacts on raw coordinates, ignoring "
+                         "periodic images. Reproduces the behaviour of runs "
+                         "before this flag existed; see the note in the module "
+                         "docstring for why it undercounts.")
     ap.add_argument("--contact-cutoff", type=float, default=10.0,
                     help="Angstrom. UNVERIFIED default: calibrate from the contact "
                          "distance distribution of a bound reference structure.")
@@ -164,6 +173,56 @@ def main() -> None:
 
     from scipy.spatial import cKDTree
 
+    # Contacts under the minimum-image convention, unless --raw-contacts.
+    #
+    # GENESIS ran this trajectory under PBC with a 52 A electrostatic cutoff,
+    # well inside half the 550 A box, so every force it computed used the
+    # NEAREST periodic copy of each partner. Measuring contacts on raw
+    # coordinates contradicts that: a protein at x = 545 beside DNA at x = 0 in
+    # a 550 A box is 5 A away across the boundary, and raw arithmetic calls it
+    # 545 A. Those frames are real binding, scored as unbound - and scored so
+    # non-randomly, since it is always the far-side binders that vanish, which
+    # biases occupancy down rather than merely adding noise.
+    #
+    # Measured on a 35-replicate smoke run: raw and minimum-image distances
+    # disagreed in 40.67% of frames, by up to 544.4 A. Most of that is harmless
+    # (unbound replicates diffusing in the outer half of the box, where both
+    # measures agree nothing is touching); the part that matters is the frames
+    # where minimum image sees contact and raw does not.
+    #
+    # Only inter-molecular distances are affected. The duplex-integrity check
+    # on the same run found 0% of base pairs broken and the widest pair at
+    # 1.22x its start, so each molecule stays WHOLE in the stored coordinates -
+    # they differ only by a box vector. Adding a box vector to a whole molecule
+    # leaves its principal axis unchanged, so the orientation below is computed
+    # from the unwrapped coordinates and is correct as it stands.
+    #
+    # cKDTree's own boxsize does the periodic search, rather than hand-rolled
+    # wrapping. It requires every coordinate in [0, box), so coordinates are
+    # folded first; a value landing exactly on the edge is folded to 0, which is
+    # the same point.
+    use_min_image = not args.raw_contacts
+    if use_min_image:
+        if args.box_angstrom is None:
+            die("--box-angstrom is required unless --raw-contacts is given: "
+                "the minimum-image convention needs the box edge")
+        if args.box_angstrom <= 0:
+            die(f"--box-angstrom must be > 0, got {args.box_angstrom}")
+        if args.contact_cutoff >= args.box_angstrom / 2:
+            die(f"--contact-cutoff ({args.contact_cutoff:g} A) must be under "
+                f"half the box ({args.box_angstrom / 2:g} A), or a bead would "
+                "contact two periodic copies at once and the nearest image "
+                "would be ambiguous")
+        box = float(args.box_angstrom)
+
+        def fold(a):
+            w = np.mod(a, box)
+            w[w >= box] = 0.0
+            return w
+    else:
+        def fold(a):
+            return a
+
     dna_rows = dna["bead_index"].to_numpy()
     nt_of_bead = nt_index
     contact_count = np.zeros(n_nt + 1, dtype=np.int64)
@@ -175,12 +234,14 @@ def main() -> None:
 
     for f, xyz in enumerate(frames):
         dna_xyz = xyz[dna_rows]
-        tree = cKDTree(dna_xyz)
+        tree = (cKDTree(fold(dna_xyz), boxsize=box) if use_min_image
+                else cKDTree(dna_xyz))
         touched_any = set()
         frame_had_event = False
         for cid in copy_ids:
             rows = pro.loc[copies == cid, "bead_index"].to_numpy()
-            hits = tree.query_ball_point(xyz[rows], r=args.contact_cutoff)
+            hits = tree.query_ball_point(fold(xyz[rows]),
+                                         r=args.contact_cutoff)
             nts = {int(nt_of_bead[j]) for sub in hits for j in sub}
             if not nts:
                 continue
