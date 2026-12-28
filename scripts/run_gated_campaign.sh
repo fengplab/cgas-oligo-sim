@@ -278,13 +278,24 @@ SETUP_DIR="$OUTDIR/genesis_setup"
 if [ "$DRY_RUN" -eq 0 ]; then
     [ -d "$RUN_DIR" ] || die "$RUN_DIR not created; the smoke run published nothing"
     if [ -z "$BEAD_MAP" ]; then
-        # One oligo and one arm means one bead map. More than one means the
-        # smoke was not a single oligo, which the check above should have
-        # caught; refuse rather than pick arbitrarily.
-        n_maps=$(find "$SETUP_DIR" -name '*_bead_map.tsv' | wc -l)
+        # A one-oligo smoke still sets up TWO sequences: the oligo and its
+        # shuffle, which runs as <sequence_id>__sh<k> (SEP in
+        # bin/shuffle_panel.py). So there are always at least two bead maps and
+        # an earlier version of this script refused every real run at this
+        # point, after the whole smoke had finished.
+        #
+        # Take the OBSERVED oligo's map: the shuffle's duplex is the same
+        # length, so the health checks would read alike either way, but the
+        # observed arm is the one the gates are about and the choice has to be
+        # deterministic. awk rather than grep -v, because grep exits non-zero
+        # on no match and would abort under set -e inside a substitution.
+        n_maps=$(find "$SETUP_DIR" -name '*_bead_map.tsv' \
+                 | awk '!/__sh/{n++} END{print n+0}')
         [ "$n_maps" -eq 1 ] || die \
-            "found $n_maps bead maps under $SETUP_DIR; pass --bead-map to choose"
-        BEAD_MAP=$(find "$SETUP_DIR" -name '*_bead_map.tsv')
+            "found $n_maps observed-oligo bead maps under $SETUP_DIR (expected \
+one, for the smoke's single oligo); pass --bead-map to choose"
+        BEAD_MAP=$(find "$SETUP_DIR" -name '*_bead_map.tsv' \
+                   | awk '!/__sh/{print; exit}')
     fi
     [ -f "$BEAD_MAP" ] || die "$BEAD_MAP: no such file"
     say "bead map $BEAD_MAP"
