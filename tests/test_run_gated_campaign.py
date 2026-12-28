@@ -25,10 +25,16 @@ printf '%s\\n' "$*" >> "$FAKE_NF_CALLS"
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "--outdir" ] && out="$a"; prev="$a"; done
 mkdir -p "$out/genesis_cg_run" "$out/extract_occupancy" "$out/genesis_setup"
-if [ ! -f "$out/genesis_setup/seqA_baseline_bead_map.tsv" ]; then
-    printf 'bead_index\\trole\\tnt_index\\tstrand\\tcopy\\n0\\tdna\\t1\\t1\\t1\\n' \\
-        > "$out/genesis_setup/seqA_baseline_bead_map.tsv"
-fi
+# A one-oligo smoke sets up TWO sequences: the oligo and its shuffle, which
+# runs as <sequence_id>__sh<k>. The earlier fake wrote only the observed map,
+# which is exactly why it could not catch the launcher refusing every real run
+# for finding two.
+for seq in seqA seqA__sh1; do
+    if [ ! -f "$out/genesis_setup/${seq}_baseline_bead_map.tsv" ]; then
+        printf 'bead_index\\trole\\tnt_index\\tstrand\\tcopy\\n0\\tdna\\t1\\t1\\t1\\n' \\
+            > "$out/genesis_setup/${seq}_baseline_bead_map.tsv"
+    fi
+done
 exit "${FAKE_NF_EXIT:-0}"
 """
 
@@ -279,6 +285,31 @@ def test_panel_naming_an_absent_oligo_is_refused(env):
     assert "would lose those arms at the join" in r.stderr
     assert "seqZ" in r.stderr
     assert nf_calls(env) == [], "nothing should run before the sheets check out"
+
+
+def test_bead_map_discovery_picks_the_observed_oligo(env):
+    # The smoke always publishes at least two bead maps - the oligo and its
+    # shuffle - so "exactly one map" was never true. A real run finished its
+    # whole smoke (75 tasks, 38 CPU hours) and then died here.
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = open(env[2]["FAKE_CHECK_CALLS"]).read()
+    health = [l for l in calls.splitlines() if l.startswith("check_run_health")]
+    assert health, "the health check never ran"
+    bead_map = health[0].split("--bead-map ")[1].split()[0]
+    assert bead_map.endswith("seqA_baseline_bead_map.tsv"), bead_map
+    assert "__sh" not in bead_map, \
+        f"the shuffle's bead map was chosen over the observed oligo's: {bead_map}"
+
+
+def test_an_explicit_bead_map_overrides_discovery(env):
+    root, tmp_path, _ = env
+    chosen = tmp_path / "mine_bead_map.tsv"
+    chosen.write_text("bead_index\trole\tnt_index\tstrand\tcopy\n")
+    r = run(env, occupancy=[True] * 10, extra=["--bead-map", str(chosen)])
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = open(env[2]["FAKE_CHECK_CALLS"]).read()
+    assert f"--bead-map {chosen}" in calls
 
 
 def test_dry_run_launches_nothing(env):
