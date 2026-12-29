@@ -1356,5 +1356,67 @@ grep -q "no duplex to pool across" tests/out/footprint/report.txt || {
     exit 1; }
 echo "native_footprint: footprint, censoring and the near-atom case; 1 refusal"
 
+echo "--- cif_for_genesis: make a structure readable by parser_cif.jl ---"
+# aa_2_cg.jl --mmCIF parses with its own reader, which crashes rather than
+# diagnoses. Three of its assumptions have bitten this project; the newest is
+# that every loop_ data row must have no more whitespace tokens than its loop
+# declared keys. 6CT9 fails that way at parser_cif.jl:144 with a 7-key loop.
+rm -rf tests/out/cifgen && mkdir -p tests/out/cifgen
+# A loop with 7 keys and a row that tokenises to more, which is the exact shape
+# of the reported failure.
+cat > tests/out/cifgen/bad.cif <<'BADCIF'
+data_BAD
+#
+loop_
+_citation_author.citation_id
+_citation_author.name
+_citation_author.ordinal
+_citation_author.identifier_ORCID
+_citation_author.a
+_citation_author.b
+_citation_author.c
+primary Smith,J.A. 1 ? x y z
+primary DNA (5'-D(*AP*TP*G)-3') 2 ? x y z
+#
+BADCIF
+if python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/bad.cif \
+        --check-only > tests/out/cifgen/bad.txt 2>&1; then
+    echo "FAIL: the over-long loop row was not caught"; cat tests/out/cifgen/bad.txt
+    exit 1
+fi
+grep -q "index TABULAR_KEYS\[8\]" tests/out/cifgen/bad.txt || {
+    echo "FAIL: the report does not name the index the reader would reach"
+    cat tests/out/cifgen/bad.txt; exit 1; }
+# The offending row is the SECOND in its loop. An earlier version cleared the
+# key list after the first data row and so passed this file.
+grep -q "line 12:" tests/out/cifgen/bad.txt || {
+    echo "FAIL: only the first row of the loop is being checked"
+    cat tests/out/cifgen/bad.txt; exit 1; }
+# A blank line is the oldest of the three.
+printf 'data_B2\n_cell.length_a 1.0\n\n_cell.length_b 2.0\n' \
+    > tests/out/cifgen/blank.cif
+if python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/blank.cif \
+        --check-only > /dev/null 2>&1; then
+    echo "FAIL: a blank line was not caught"; exit 1
+fi
+# Rewriting a complex must keep every chain and pass the checks afterwards.
+python3 tests/make_duplex_footprint_fixture.py \
+    --out tests/out/cifgen/complex.pdb > /dev/null
+python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/complex.pdb \
+    --out-cif tests/out/cifgen/complex.cif > tests/out/cifgen/write.txt
+python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/complex.cif \
+    --check-only > /dev/null
+python3 - <<'PYCHK'
+rep = open("tests/out/cifgen/write.txt").read()
+assert "D (0 aa, 24 nt)" in rep and "E (0 aa, 24 nt)" in rep, \
+    f"both DNA strands must survive the rewrite: {rep}"
+assert "P (5 aa, 0 nt)" in rep, f"the protein chain must survive: {rep}"
+body = open("tests/out/cifgen/complex.cif").read()
+assert body.count("\nATOM ") >= 50, "atom records are missing from the rewrite"
+assert "_atom_site.label_seq_id" in body, "label_seq_id column is absent"
+print("  over-long row and blank line caught; complex rewritten with all chains")
+PYCHK
+echo "cif_for_genesis: 3 reader rules checked; a complex survives the rewrite"
+
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
