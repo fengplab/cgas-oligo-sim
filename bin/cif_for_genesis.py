@@ -125,6 +125,22 @@ def check_reader_compatible(path: Path):
             words = split_like_reader(line)
             if not words:
                 continue
+            if line.startswith("ATOM") or line.startswith("HETATM"):
+                # parser_cif.jl splits ATOM lines with a plain split(), so a
+                # value mmCIF REQUIRES to be quoted keeps its quotes. An atom
+                # name holding an apostrophe - every DNA sugar atom, C1' O3'
+                # O5' - is written "C1'", and compute_center_of_mass then looks
+                # up the element mass by the name's FIRST CHARACTER, giving
+                # KeyError: key '"' not found (biomath.jl:276). No mmCIF can
+                # carry nucleic acid through this reader; PDB names are
+                # unquoted, so use --out-pdb.
+                q = [w for w in words if w.startswith('"') or w.startswith("'")]
+                if q:
+                    problems.append(
+                        f"line {n}: atom name {q[0]} is quoted, as mmCIF "
+                        "requires; the reader keeps the quotes and looks up "
+                        "the element mass by the first character. Write PDB "
+                        "instead (--out-pdb).")
             if words[0].startswith("_"):
                 if len(words) == 1 and collecting:
                     keys.append(words[0])
@@ -162,8 +178,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--in-structure", required=True, help="mmCIF or PDB to rewrite")
-    ap.add_argument("--out-cif", help="mmCIF to write; required unless "
-                                      "--check-only")
+    ap.add_argument("--out-cif", help="mmCIF to write. Refused when the model "
+                                      "holds nucleic acid: see --out-pdb")
+    ap.add_argument("--out-pdb", help="PDB to write. REQUIRED for a complex "
+                                      "containing nucleic acid, whose atom "
+                                      "names mmCIF must quote and this reader "
+                                      "cannot unquote")
     ap.add_argument("--check-only", action="store_true",
                     help="check --in-structure against the reader's rules and "
                          "stop, without writing anything")
@@ -172,8 +192,10 @@ def main() -> None:
     src = Path(a.in_structure)
     if not src.exists():
         die(f"{src}: no such file")
-    if not a.check_only and not a.out_cif:
-        die("--out-cif is required unless --check-only is given")
+    if not a.check_only and not (a.out_cif or a.out_pdb):
+        die("one of --out-cif or --out-pdb is required unless --check-only")
+    if a.out_cif and a.out_pdb:
+        die("give one of --out-cif or --out-pdb, not both")
 
     if a.check_only:
         problems = check_reader_compatible(src)
@@ -231,7 +253,34 @@ def main() -> None:
         print("  NOTE: no nucleic residues. If you meant to coarse-grain a "
               "complex, check the input.", file=sys.stderr)
 
+    # Atom names needing quotes make an mmCIF unreadable to this tool, full
+    # stop. Catch it before writing rather than after aa_2_cg.jl gets 85% into
+    # the DNA stage and dies on a Char lookup.
+    quoted = sorted({at.name for ch in model for r in ch for at in r
+                     if "'" in at.name or '"' in at.name})
+    if a.out_cif and quoted:
+        die(f"{len(quoted)} atom name(s) contain an apostrophe "
+            f"({', '.join(quoted[:4])}...). mmCIF must quote these and "
+            "parser_cif.jl splits ATOM lines with a plain split(), so the name "
+            "keeps its quotes and the element-mass lookup fails with "
+            "KeyError: key '\"' not found. Write --out-pdb instead.")
+
     ps = _prepare_structures()
+
+    if a.out_pdb:
+        # PDB has fixed columns, so the counts have to fit. 99999 atoms and a
+        # one-character chain id are the limits that bite first.
+        n_at = sum(1 for ch in model for r in ch for _ in r)
+        if n_at > 99999:
+            die(f"{n_at} atoms exceeds the PDB serial-number column")
+        wide = [ch.name for ch in model if len(ch.name) > 1]
+        if wide:
+            die(f"chain name(s) {wide} do not fit PDB's one-character column")
+        st.write_pdb(a.out_pdb)
+        print(f"[cif_for_genesis] wrote {a.out_pdb} ({n_at} atoms, "
+              f"{len(model)} chains). Pass it to aa_2_cg.jl WITHOUT --mmCIF.")
+        return
+
     ps.write_for_genesis(st, Path(a.out_cif), src.stem)
 
     problems = check_reader_compatible(Path(a.out_cif))
