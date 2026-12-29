@@ -264,10 +264,22 @@ def main() -> None:
         mic = np.array(mindist_mic)
         worse = raw - mic
         print(f"  where they differ, the raw distance is larger by up to "
-              f"{worse.max():.1f} A: those frames have the protein nearer a")
-        print("  periodic copy than the original, and the pipeline scores them as")
-        print("  not in contact. Decide whether that is wanted before trusting")
-        print("  occupancy from runs where it happens often.")
+              f"{worse.max():.1f} A: in those frames the protein is nearer a")
+        print("  periodic copy than the original.")
+        if use_min_image:
+            # The sweep and the pipeline both count these now, so this is a
+            # measurement of what the old raw convention discarded, not a
+            # warning about the current one.
+            print("  The surface below COUNTS them, as the pipeline does with")
+            print("  contact_minimum_image = true. This figure is therefore the")
+            print("  size of what the old raw convention threw away - rerun with")
+            print("  --raw-contacts to see that surface for comparison.")
+        else:
+            print("  --raw-contacts is in force, so the surface below DISCARDS")
+            print("  them, and so does a pipeline run with")
+            print("  contact_minimum_image = false. Those are real binding")
+            print("  frames scored as unbound; prefer the minimum-image default")
+            print("  unless you are reproducing an older run.")
 
     print("\n== 2. Footprint size (longest contiguous contacted run) ==")
     print(f"  {'cutoff':>8} {'frames w/ contact':>18} {'median':>8} {'p90':>6} "

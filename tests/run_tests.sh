@@ -1115,6 +1115,37 @@ if python3 bin/calibrate_thresholds.py --run-dir tests/out/calib/empty \
         > /dev/null 2>&1; then
     echo "FAIL: a run directory with no trajectories was accepted"; exit 1
 fi
+# The note explaining that disagreement has to follow the convention the sweep
+# actually used; it claimed "the pipeline scores them as not in contact" for a
+# while after the pipeline had stopped doing that. The healthy fixture has zero
+# disagreement, so the note only appears on one that crosses a face.
+python3 tests/make_run_health_fixture.py --outdir tests/out/calib/across \
+    --mode across_boundary --box 550 --replicates 1 --frames 40 \
+    --n-bp 60 --n-protein 93 > /dev/null
+python3 bin/calibrate_thresholds.py --run-dir tests/out/calib/across/genesis_cg_run \
+    --bead-map tests/out/calib/across/bead_map.tsv --box-angstrom 550 \
+    --cutoffs 12 --footprints 4 > tests/out/calib/across_mic.txt
+python3 bin/calibrate_thresholds.py --run-dir tests/out/calib/across/genesis_cg_run \
+    --bead-map tests/out/calib/across/bead_map.tsv --box-angstrom 550 \
+    --cutoffs 12 --footprints 4 --raw-contacts > tests/out/calib/across_raw.txt
+python3 - <<'PYNOTE'
+mic = open("tests/out/calib/across_mic.txt").read()
+raw = open("tests/out/calib/across_raw.txt").read()
+assert "The surface below COUNTS them" in mic, \
+    "the minimum-image note does not say those frames are counted"
+assert "the surface below DISCARDS" in raw, \
+    "the --raw-contacts note does not say those frames are discarded"
+for rep in (mic, raw):
+    assert "the pipeline scores them as" not in rep, \
+        "the note still asserts one convention regardless of which is in force"
+# And the surfaces themselves must differ, or the note is describing nothing.
+def cell(text):
+    line = [l for l in text.splitlines() if l.strip().startswith("12.0 A |")][0]
+    return float(line.split("|")[1].split()[0])
+assert cell(mic) > 0.9 and cell(raw) == 0.0, \
+    f"expected the conventions to disagree on this fixture: {cell(mic)} vs {cell(raw)}"
+print(f"  across a face: min-image surface {cell(mic)}, raw surface {cell(raw)}")
+PYNOTE
 echo "calibrate_thresholds: surface matches extract_occupancy at 9 pairs; 2 refusals"
 
 echo "--- genesis_setup: content hashing, so a null panel stays extensible ---"
