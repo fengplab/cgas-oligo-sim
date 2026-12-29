@@ -1298,6 +1298,41 @@ if python3 bin/native_footprint.py --structure tests/out/footprint/no_dna.pdb \
         > /dev/null 2>&1; then
     echo "FAIL: a structure with no DNA was accepted"; exit 1
 fi
+# The pipeline pools both strands: extract_occupancy takes nt_index from every
+# contacted bead with no strand distinction, and merge_cg_system numbers the
+# second strand in reverse, so its footprint is a run of consecutive BASE PAIRS.
+# Reporting per-strand runs alone understates it, which is how the first 6CT9
+# measurement was read.
+python3 tests/make_duplex_footprint_fixture.py \
+    --out tests/out/footprint/duplex.pdb > /dev/null
+python3 bin/native_footprint.py --structure tests/out/footprint/duplex.pdb \
+    --cutoffs 4.0 --out tests/out/footprint/duplex.tsv \
+    > tests/out/footprint/duplex_report.txt
+python3 - <<'PYPOOL'
+import csv
+rows = {r["nucleic_chain"]: r for r in
+        csv.DictReader(open("tests/out/footprint/duplex.tsv"), delimiter="\t")}
+# Built so the strands give 3 and 2 but the duplex gives one run of 5.
+assert int(rows["D"]["longest_contiguous_run"]) == 3, rows["D"]
+assert int(rows["E"]["longest_contiguous_run"]) == 2, rows["E"]
+pooled = rows["D+E pooled"]
+assert int(pooled["longest_contiguous_run"]) == 5, (
+    "pooling must join contacts on opposite strands at neighbouring base pairs; "
+    f"got {pooled}")
+assert int(pooled["n_runs"]) == 1, f"expected a single pooled run: {pooled}"
+assert int(pooled["construct_length"]) == 24, \
+    f"all 24 base pairs should be identified by C1'-C1': {pooled}"
+rep = open("tests/out/footprint/duplex_report.txt").read()
+assert "identified by C1'-C1' distance" in rep, \
+    "the report does not say base pairs were found geometrically"
+print(f"  per-strand runs 3 and 2 pool into one run of "
+      f"{pooled['longest_contiguous_run']} base pairs")
+PYPOOL
+# A single-stranded case must say the pooled figure is unavailable rather than
+# quietly reporting only per-strand runs.
+grep -q "no duplex to pool across" tests/out/footprint/report.txt || {
+    echo "FAIL: the single-strand fixture did not say pooling was impossible"
+    exit 1; }
 echo "native_footprint: footprint, censoring and the near-atom case; 1 refusal"
 
 echo

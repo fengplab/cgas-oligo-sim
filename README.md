@@ -277,6 +277,17 @@ It counts per `(protein chain, nucleic chain)` pair, because cGAS dimerises on
 DNA while the pipeline simulates a monomer — a footprint summed over both
 protomers would be roughly twice what the simulation can produce.
 
+It then reports the **duplex-pooled** footprint, which is the quantity
+`extract_occupancy` actually computes: that code takes `nt_index` from every
+contacted bead with no strand distinction, and `merge_cg_system.py` numbers the
+second strand in reverse, so a pipeline footprint is a run of consecutive **base
+pairs** pooled across both strands. Pooling can only lengthen the run — contacts
+on opposite strands at neighbouring base pairs join into one footprint where the
+per-strand figures show two short ones. Base pairs are identified from C1'–C1'
+distance rather than assumed from residue numbering, because deposited strands
+differ in length and numbering (in 6CT9, one runs 4..16 and the other 1..16).
+**Compare `footprint_min` against the pooled row, not the per-strand rows.**
+
 #### Interface RMSD, and why it is not in that script
 
 `rmsd_cutoff` has no default and the config says it must be set.

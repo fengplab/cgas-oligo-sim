@@ -30,6 +30,17 @@ TWO THINGS IT WILL NOT DO FOR YOU.
 Contacts are counted per (protein chain, nucleic chain) pair, because cGAS
 dimerises on DNA and the pipeline simulates a monomer: a footprint summed over
 both protomers would be roughly twice what the simulation can produce.
+
+It then also reports the DUPLEX-POOLED footprint, which is the quantity
+extract_occupancy actually computes. That code takes nt_index from every
+contacted bead with no strand distinction, and merge_cg_system.py numbers the
+second strand in reverse, so a pipeline footprint is a run of consecutive BASE
+PAIRS pooled across both strands - not a run along one strand. Pooling can only
+lengthen the run: contacts on opposite strands at neighbouring base pairs join
+into one footprint where the per-strand figures show two short ones. Base pairs
+are identified geometrically, from C1'-C1' distance, rather than assumed from
+residue numbering, because deposited strands often differ in length and
+numbering - in 6CT9 one strand is 4..16 and the other 1..16.
 """
 from __future__ import annotations
 
@@ -82,6 +93,42 @@ def is_amino(res: gemmi.Residue) -> bool:
 
 def heavy_atoms(res: gemmi.Residue):
     return [a for a in res if a.element != gemmi.Element("H")]
+
+
+def c1_prime(res):
+    for a in res:
+        if a.name == "C1'":
+            return a
+    return None
+
+
+def pair_strands(res_a, res_b, lo=8.0, hi=12.0):
+    """{chain-b residue number: chain-a residue number} for Watson-Crick pairs.
+
+    Identified from C1'-C1' distance, about 10.4 A across a WC pair, rather than
+    from residue numbering, which deposited structures do not make comparable
+    between strands. Each chain-b residue is matched to its nearest chain-a
+    partner inside the window, and each chain-a residue is used at most once.
+    """
+    ca = [(r, c1_prime(r)) for r in res_a]
+    cb = [(r, c1_prime(r)) for r in res_b]
+    if any(c is None for _, c in ca) or any(c is None for _, c in cb):
+        return None, "a nucleotide has no C1' atom"
+    out, used = {}, set()
+    for rb, c1b in cb:
+        best = None
+        for ra, c1a in ca:
+            if ra.seqid.num in used:
+                continue
+            d = c1a.pos.dist(c1b.pos)
+            if lo <= d <= hi and (best is None or d < best[1]):
+                best = (ra.seqid.num, d)
+        if best:
+            out[rb.seqid.num] = best[0]
+            used.add(best[0])
+    if not out:
+        return None, "no base pairs found by C1'-C1' distance"
+    return out, None
 
 
 def runs(sorted_nums):
@@ -159,7 +206,7 @@ def main() -> None:
             "deposited complex instead")
 
     ns = gemmi.NeighborSearch(model, st.cell, max(a.cutoffs)).populate()
-    rows = []
+    rows, contacted_sets = [], {}
     print()
     for pname, pres in sorted(prot.items()):
         for nname, nres in sorted(nucl.items()):
@@ -197,6 +244,7 @@ def main() -> None:
                 note = "LOWER BOUND: reaches the construct end" if at_end else ""
                 print(f"    {c:>5.1f} A {len(hit):>10} {longest:>12} "
                       f"{len(rr):>6}  {note}")
+                contacted_sets[(pname, nname, c)] = set(hit)
                 rows.append({"protein_chain": pname, "nucleic_chain": nname,
                              "cutoff_angstrom": c, "nt_contacted": len(hit),
                              "longest_contiguous_run": longest,
@@ -208,6 +256,54 @@ def main() -> None:
 
     if not rows:
         die("no protein-DNA heavy-atom contacts found within the largest cutoff")
+
+    # ---- the duplex-pooled footprint: what the pipeline actually computes ----
+    if len(nucl) != 2:
+        print(f"NOTE: {len(nucl)} nucleic chain(s), so no duplex to pool across. "
+              "The pipeline's\n      footprint is a run of base pairs pooled "
+              "over both strands, so the\n      per-strand figures above are "
+              "not directly comparable to it.")
+    else:
+        (an, ares), (bn, bres) = sorted(nucl.items())
+        bp_of_b, why = pair_strands(ares, bres)
+        if bp_of_b is None:
+            print(f"NOTE: could not pair strands {an} and {bn} ({why}), so the "
+                  "duplex-pooled\n      footprint - the quantity the pipeline "
+                  "computes - is not reported.")
+        else:
+            print(f"  Duplex-pooled footprint (what extract_occupancy computes)")
+            print(f"    strands {an} and {bn}: {len(bp_of_b)} base pair(s) "
+                  f"identified by C1'-C1' distance")
+            print(f"    {'cutoff':>7} {'bp contacted':>13} {'longest run':>12} "
+                  f"{'runs':>6}  per-strand longest")
+            for pname in sorted(prot):
+                for c in a.cutoffs:
+                    on_a = contacted_sets.get((pname, an, c), set())
+                    on_b = contacted_sets.get((pname, bn, c), set())
+                    bps = set(on_a) | {bp_of_b[n] for n in on_b if n in bp_of_b}
+                    if not bps:
+                        continue
+                    rr = runs(sorted(bps))
+                    longest = max((hi - lo + 1 for lo, hi in rr), default=0)
+                    per = []
+                    for nm, hits in ((an, on_a), (bn, on_b)):
+                        pr = runs(sorted(hits))
+                        per.append(f"{nm}:{max((h - l + 1 for l, h in pr), default=0)}")
+                    print(f"    {c:>5.1f} A {len(bps):>13} {longest:>12} "
+                          f"{len(rr):>6}  {' '.join(per)}")
+                    rows.append({"protein_chain": pname,
+                                 "nucleic_chain": f"{an}+{bn} pooled",
+                                 "cutoff_angstrom": c, "nt_contacted": len(bps),
+                                 "longest_contiguous_run": longest,
+                                 "n_runs": len(rr),
+                                 "construct_length": len(bp_of_b),
+                                 "reaches_construct_end": 0,
+                                 "contacted": ",".join(str(x) for x in sorted(bps))})
+            unpaired_b = [r.seqid.num for r in bres if r.seqid.num not in bp_of_b]
+            if unpaired_b:
+                print(f"    note: {len(unpaired_b)} residue(s) of {bn} are "
+                      f"unpaired and excluded from the pooled run")
+            print()
     censored = sorted({(r["protein_chain"], r["nucleic_chain"]) for r in rows
                        if r["reaches_construct_end"]})
     if censored:
