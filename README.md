@@ -246,6 +246,37 @@ of the DNA is currently scored as **not in contact**. Whether that is a defect
 or intended is a scientific question; the number is reported so it can be
 settled from data.
 
+#### Where footprint_min should come from
+
+`footprint_min` is the least grounded parameter in the pipeline: on the smoke run
+it sits at the median of the observed footprint distribution, so it discards
+about half the contact frames. The defensible basis is cGAS's real footprint on
+DNA, measured from a complex:
+
+```bash
+# cluster, login node. First check the prepared structure still has its DNA.
+python3 bin/native_footprint.py --structure <prepared 6CT9 cif> --list-chains
+python3 bin/native_footprint.py --structure <prepared 6CT9 cif> \
+    --out docs/native_footprint.tsv \
+    2>&1 | tee logs/native_footprint_$(date +%Y%m%d-%H%M%S).log
+```
+
+It reports, per protein chain, the nucleotides contacted and the longest
+contiguous run of them — the same quantity `extract_occupancy` computes — at a
+range of heavy-atom cutoffs. Two warnings it raises for itself:
+
+- **It is not the pipeline's bead distance.** A 4 Å heavy-atom contact and a
+  12 Å bead-centre contact measure the same interface differently, and the bead
+  footprint is normally wider. Treat this as the structural floor; `--help-cg`
+  prints how to get the number in bead units.
+- **A crystal construct can censor it.** If the contacted run reaches either end
+  of the duplex, the footprint is a lower bound rather than a measurement, and
+  the script says so per chain.
+
+It counts per `(protein chain, nucleic chain)` pair, because cGAS dimerises on
+DNA while the pipeline simulates a monomer — a footprint summed over both
+protomers would be roughly twice what the simulation can produce.
+
 #### Interface RMSD, and why it is not in that script
 
 `rmsd_cutoff` has no default and the config says it must be set.

@@ -1217,5 +1217,57 @@ fi
 echo "extract_occupancy: minimum image finds the across-face binding, agrees"
 echo "                   elsewhere byte for byte; 2 refusals"
 
+echo "--- native_footprint: cGAS's footprint measured, not guessed ---"
+# params.footprint_min has never been calibrated and currently sits at the
+# median of the observed footprint distribution, discarding about half the
+# contact frames. This measures the real footprint from a complex. The fixture
+# builds one with a footprint known by construction.
+rm -rf tests/out/footprint && mkdir -p tests/out/footprint
+python3 tests/make_footprint_fixture.py --out tests/out/footprint/complex.pdb \
+    > /dev/null
+python3 bin/native_footprint.py --structure tests/out/footprint/complex.pdb \
+    --cutoffs 3.5 4.0 5.0 --out tests/out/footprint/footprint.tsv \
+    > tests/out/footprint/report.txt
+python3 - <<'PYCHK'
+import csv
+rows = {(r["protein_chain"], float(r["cutoff_angstrom"])): r for r in
+        csv.DictReader(open("tests/out/footprint/footprint.tsv"), delimiter="\t")}
+def g(chain, cut, field):
+    return int(rows[(chain, cut)][field])
+# Chain A contacts 14 nt at 3.8 A: inside 4.0, outside 3.5.
+assert g("A", 4.0, "longest_contiguous_run") == 14, rows[("A", 4.0)]
+assert g("A", 3.5, "nt_contacted") == 0, "3.8 A should not count at a 3.5 A cutoff"
+assert g("A", 4.0, "reaches_construct_end") == 0, "A does not touch either end"
+# Chain B runs to the construct's first residue, so its footprint is censored.
+assert g("B", 4.0, "reaches_construct_end") == 1, "B reaches the construct end"
+assert g("B", 4.0, "longest_contiguous_run") == 10, rows[("B", 4.0)]
+# Chain C has a far atom and a near atom per residue. Stopping at the first
+# neighbour found would miss the near one and under-report this at 4.0 A.
+assert g("C", 4.0, "longest_contiguous_run") == 10, (
+    "chain C should contact 10 nt at 4.0 A through its near atoms; a smaller "
+    f"number means the search stopped at the first neighbour: {rows[('C', 4.0)]}")
+# The footprint must widen with the cutoff, which is why the bead cutoff matters.
+assert g("C", 5.0, "longest_contiguous_run") == 12, rows[("C", 5.0)]
+rep = open("tests/out/footprint/report.txt").read()
+assert "LOWER BOUND" in rep and "B-D" in rep, "the censoring warning is missing"
+assert "not the pipeline's bead distances" in rep, \
+    "the report does not say these are heavy-atom contacts"
+print("  A 14 nt (uncensored), B 10 nt (censored), C 10 nt at 4.0 A / 12 at 5.0")
+PYCHK
+# A structure with no DNA must say so rather than report an empty footprint.
+python3 - <<'PYSTRIP'
+import gemmi
+st = gemmi.read_structure("tests/out/footprint/complex.pdb")
+for ch in [c.name for c in st[0]]:
+    if ch == "D":
+        st[0].remove_chain(ch)
+st.write_pdb("tests/out/footprint/no_dna.pdb")
+PYSTRIP
+if python3 bin/native_footprint.py --structure tests/out/footprint/no_dna.pdb \
+        > /dev/null 2>&1; then
+    echo "FAIL: a structure with no DNA was accepted"; exit 1
+fi
+echo "native_footprint: footprint, censoring and the near-atom case; 1 refusal"
+
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
