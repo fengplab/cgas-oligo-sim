@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Rewrite a structure into the form genesis_cg_tool's own mmCIF reader accepts.
+
+aa_2_cg.jl --mmCIF does not use a general mmCIF library. It parses with
+src/lib/parser_cif.jl, a reader with several assumptions a deposited RCSB file
+breaks. Three have been hit on this project, each as a crash rather than a
+diagnostic:
+
+  1. No blank lines. The reader indexes the first word of every line, so an
+     empty one raises "attempt to access 0-element Vector{Any} at index [1]".
+  2. An integer label_seq_id on every ATOM row; '.' is an ArgumentError.
+  3. Every loop_ data row must have EXACTLY as many whitespace tokens as its
+     loop declared keys. The reader does
+
+         for (i, w) in enumerate(words)
+             push!(data_attributes[TABULAR_KEYS[i]], w)
+
+     with no bound on i, so a row with more tokens than keys raises
+     "attempt to access N-element Vector{Any} at index [N+1]". Deposited files
+     are full of such rows: any value holding whitespace that the reader's
+     splitter does not treat as quoted splits into extra tokens. 6CT9 fails
+     this way at parser_cif.jl:144 with a 7-key loop.
+
+prepare_structures.py already handles (1) and (2) for pipeline structures, and
+this reuses that code rather than restating it. The gain is that reading a file
+as a gemmi STRUCTURE and writing it back emits only the categories gemmi derives
+from the model, so the deposition metadata where (3) lives is dropped entirely.
+
+Then it CHECKS the result against the reader's own rules before handing it over,
+because the failure mode is a stack trace from inside Julia rather than anything
+that points at the input.
+
+Chains are kept as they are, DNA included: the point of this is usually to
+coarse-grain a complex, and a reader that drops the DNA would defeat it.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def die(msg: str) -> None:
+    sys.stderr.write(f"ERROR: {msg}\n")
+    sys.exit(1)
+
+
+def _prepare_structures():
+    """Import prepare_structures for write_for_genesis, by path.
+
+    Safe because that module guards main() behind __name__ == '__main__'.
+    """
+    path = os.path.join(HERE, "prepare_structures.py")
+    if not os.path.exists(path):
+        die(f"{path} not found; this reuses its writer rather than copying it")
+    spec = importlib.util.spec_from_file_location("prepare_structures", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if not hasattr(mod, "write_for_genesis"):
+        die("prepare_structures has no write_for_genesis(); the shared writer moved")
+    return mod
+
+
+def split_like_reader(line: str):
+    """Tokenise a line the way parser_cif.jl does.
+
+    ATOM and HETATM lines go through a plain whitespace split; everything else
+    through its quote-aware splitter. Reproduced so a file can be checked
+    without running Julia.
+    """
+    if line.startswith("ATOM") or line.startswith("HETATM"):
+        return line.split()
+    out, buf, quote = [], "", None
+    for ch in line:
+        if quote:
+            if ch == quote:
+                quote = None
+            else:
+                buf += ch
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch.isspace():
+            if buf:
+                out.append(buf)
+                buf = ""
+        else:
+            buf += ch
+    if buf:
+        out.append(buf)
+    return out
+
+
+def check_reader_compatible(path: Path):
+    """[problems] a parser_cif.jl read would hit, in file order."""
+    problems = []
+    # TABULAR_FLAG in the reader gates only KEY COLLECTION. TABULAR_KEYS
+    # persists, and every later data row in the loop is pushed against it, so
+    # the width check has to apply to all of them - not just the first. An
+    # earlier version reset the key list on the first data row and so passed a
+    # file the reader crashes on.
+    keys, collecting, in_text = [], False, False
+    with open(path) as fh:
+        for n, raw in enumerate(fh, start=1):
+            line = raw.rstrip("\n")
+            # Semicolon text blocks are multi-line values; the reader handles
+            # them separately and they are not tokenised as rows.
+            if line.startswith(";"):
+                in_text = not in_text
+                continue
+            if in_text:
+                continue
+            if not line.strip():
+                problems.append(f"line {n}: blank line (reader indexes word 1)")
+                continue
+            if line.lstrip().startswith("#"):
+                continue
+            if line.strip() == "loop_":
+                collecting, keys = True, []
+                continue
+            words = split_like_reader(line)
+            if not words:
+                continue
+            if words[0].startswith("_"):
+                if len(words) == 1 and collecting:
+                    keys.append(words[0])
+                else:
+                    keys = []          # a key-value line ends the loop context
+                continue
+            # a data row: checked against the loop's keys however many rows in
+            if keys and len(words) > len(keys):
+                problems.append(
+                    f"line {n}: {len(words)} token(s) for a loop with "
+                    f"{len(keys)} key(s) ({keys[0]}) - the reader would index "
+                    f"TABULAR_KEYS[{len(keys) + 1}]")
+            collecting = False
+    return problems
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--in-structure", required=True, help="mmCIF or PDB to rewrite")
+    ap.add_argument("--out-cif", help="mmCIF to write; required unless "
+                                      "--check-only")
+    ap.add_argument("--check-only", action="store_true",
+                    help="check --in-structure against the reader's rules and "
+                         "stop, without writing anything")
+    a = ap.parse_args()
+
+    src = Path(a.in_structure)
+    if not src.exists():
+        die(f"{src}: no such file")
+    if not a.check_only and not a.out_cif:
+        die("--out-cif is required unless --check-only is given")
+
+    if a.check_only:
+        problems = check_reader_compatible(src)
+        print(f"[cif_for_genesis] checking {src} against parser_cif.jl's rules")
+        if not problems:
+            print("  no problems found")
+            return
+        for p in problems[:20]:
+            print(f"  {p}")
+        if len(problems) > 20:
+            print(f"  ... and {len(problems) - 20} more")
+        sys.exit(1)
+
+    import gemmi
+
+    st = gemmi.read_structure(str(src))
+    st.setup_entities()
+    st.remove_alternative_conformations()
+    st.remove_hydrogens()
+    model = st[0]
+    kinds = {}
+    for chain in model:
+        n_aa = sum(1 for r in chain
+                   if gemmi.find_tabulated_residue(r.name)
+                   and gemmi.find_tabulated_residue(r.name).is_amino_acid())
+        n_na = sum(1 for r in chain
+                   if gemmi.find_tabulated_residue(r.name)
+                   and gemmi.find_tabulated_residue(r.name).is_nucleic_acid())
+        kinds[chain.name] = (n_aa, n_na)
+    print(f"[cif_for_genesis] {src}: " + ", ".join(
+        f"{c} ({aa} aa, {na} nt)" for c, (aa, na) in sorted(kinds.items())))
+    if not any(na for _, na in kinds.values()):
+        print("  NOTE: no nucleic residues. If you meant to coarse-grain a "
+              "complex, check the input.", file=sys.stderr)
+
+    ps = _prepare_structures()
+    ps.write_for_genesis(st, Path(a.out_cif), src.stem)
+
+    problems = check_reader_compatible(Path(a.out_cif))
+    if problems:
+        for p in problems[:10]:
+            sys.stderr.write(f"  {p}\n")
+        die(f"{a.out_cif} still breaks parser_cif.jl's rules after rewriting; "
+            "it has NOT been left in a state aa_2_cg.jl can read")
+    print(f"[cif_for_genesis] wrote {a.out_cif}; it satisfies the reader's "
+          "blank-line, label_seq_id and loop-width rules")
+
+
+if __name__ == "__main__":
+    main()
