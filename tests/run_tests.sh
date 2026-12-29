@@ -1416,6 +1416,66 @@ assert body.count("\nATOM ") >= 50, "atom records are missing from the rewrite"
 assert "_atom_site.label_seq_id" in body, "label_seq_id column is absent"
 print("  over-long row and blank line caught; complex rewritten with all chains")
 PYCHK
+# A '.' label_seq_id is the reader's second failure mode, and it crashes in
+# mmCIF_to_AAMolecule AFTER the file has parsed as CIF. gemmi writes '.' for
+# every non-polymer residue, so a ligand, ion or water left in the model is
+# enough. 6CT9 reached that crash on its Zn and waters while this script was
+# reporting label_seq_id as checked without checking it.
+python3 - <<'PYDOT'
+body = open("tests/out/cifgen/complex.cif").read().splitlines(True)
+keys = [l.strip() for l in body if l.strip().startswith("_atom_site.")]
+j = keys.index("_atom_site.label_seq_id")
+for i, l in enumerate(body):
+    if l.startswith("ATOM"):
+        f = l.split(); f[j] = "."
+        body[i] = " ".join(f) + "\n"
+        break
+else:
+    raise SystemExit("no ATOM row to plant a '.' in")
+open("tests/out/cifgen/dot.cif", "w").writelines(body)
+PYDOT
+if python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/dot.cif \
+        --check-only > tests/out/cifgen/dot.txt 2>&1; then
+    echo "FAIL: a non-integer label_seq_id was not caught"
+    cat tests/out/cifgen/dot.txt; exit 1
+fi
+grep -q "label_seq_id is '\.'" tests/out/cifgen/dot.txt || {
+    echo "FAIL: the report does not name the offending value"
+    cat tests/out/cifgen/dot.txt; exit 1; }
+# And the rewrite must REMOVE what carries the '.', while keeping both
+# polymers. prepare_structures.py drops nucleic acid as well; this path must
+# not, or there is nothing to coarse-grain.
+python3 tests/make_duplex_footprint_fixture.py \
+    --out tests/out/cifgen/het.pdb > /dev/null
+python3 - <<'PYHET'
+lines = [l for l in open("tests/out/cifgen/het.pdb")
+         if not l.startswith(("END", "MASTER"))]
+lines += [
+ "HETATM 9001 ZN    ZN Z 501      10.000  10.000  10.000  1.00 20.00          ZN\n",
+ "HETATM 9002  O   HOH W 601      12.000  12.000  12.000  1.00 30.00           O\n",
+ "HETATM 9003  O   HOH W 602      14.000  14.000  14.000  1.00 30.00           O\n",
+ "END\n"]
+open("tests/out/cifgen/het.pdb", "w").writelines(lines)
+PYHET
+python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/het.pdb \
+    --out-cif tests/out/cifgen/het.cif > /dev/null
+python3 - <<'PYCHK2'
+import collections
+body = open("tests/out/cifgen/het.cif").read()
+rows = [l.split() for l in body.splitlines() if l.startswith(("ATOM", "HETATM"))]
+keys = [l.strip() for l in body.splitlines() if l.strip().startswith("_atom_site.")]
+j = keys.index("_atom_site.label_seq_id")
+bad = [r[j] for r in rows if not r[j].lstrip("-").isdigit()]
+assert not bad, f"non-integer label_seq_id survived the rewrite: {bad[:3]}"
+assert not any("ZN" in r or "HOH" in r for r in rows), \
+    "the Zn or a water survived; the reader would crash on its '.'"
+by_chain = collections.Counter(r[keys.index("_atom_site.auth_asym_id")]
+                               for r in rows)
+assert by_chain["D"] == 24 and by_chain["E"] == 24, \
+    f"both DNA strands must survive remove_ligands_and_waters(): {by_chain}"
+assert by_chain["P"] == 5, f"the protein must survive: {by_chain}"
+print("  '.' caught; Zn and waters dropped, both DNA strands kept")
+PYCHK2
 echo "cif_for_genesis: 3 reader rules checked; a complex survives the rewrite"
 
 echo
