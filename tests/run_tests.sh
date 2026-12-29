@@ -1322,12 +1322,33 @@ assert int(pooled["longest_contiguous_run"]) == 5, (
 assert int(pooled["n_runs"]) == 1, f"expected a single pooled run: {pooled}"
 assert int(pooled["construct_length"]) == 24, \
     f"all 24 base pairs should be identified by C1'-C1': {pooled}"
+assert int(pooled["reaches_construct_end"]) == 0, \
+    f"a run at base pairs 10..14 of 1..24 is not censored: {pooled}"
 rep = open("tests/out/footprint/duplex_report.txt").read()
 assert "identified by C1'-C1' distance" in rep, \
     "the report does not say base pairs were found geometrically"
 print(f"  per-strand runs 3 and 2 pool into one run of "
       f"{pooled['longest_contiguous_run']} base pairs")
 PYPOOL
+# Censoring must be COMPUTED for the pooled row, not assumed. It was hardcoded
+# to "not censored" at first, which asserted the pooled footprint was a
+# measurement without checking - and on 6CT9 one strand's own run does reach its
+# construct end, so the claim was not idle.
+python3 tests/make_duplex_footprint_fixture.py \
+    --out tests/out/footprint/duplex_end.pdb --at-end > /dev/null
+python3 bin/native_footprint.py --structure tests/out/footprint/duplex_end.pdb \
+    --cutoffs 4.0 --out tests/out/footprint/duplex_end.tsv > /dev/null
+python3 - <<'PYEND'
+import csv
+rows = {r["nucleic_chain"]: r for r in
+        csv.DictReader(open("tests/out/footprint/duplex_end.tsv"), delimiter="\t")}
+pooled = rows["D+E pooled"]
+assert int(pooled["reaches_construct_end"]) == 1, (
+    "a pooled run touching base pair 1 of the axis must be flagged as a lower "
+    f"bound: {pooled}")
+print("  a pooled run at the axis end is flagged as a lower bound")
+PYEND
+
 # A single-stranded case must say the pooled figure is unavailable rather than
 # quietly reporting only per-strand runs.
 grep -q "no duplex to pool across" tests/out/footprint/report.txt || {

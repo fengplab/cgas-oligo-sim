@@ -274,8 +274,12 @@ def main() -> None:
             print(f"  Duplex-pooled footprint (what extract_occupancy computes)")
             print(f"    strands {an} and {bn}: {len(bp_of_b)} base pair(s) "
                   f"identified by C1'-C1' distance")
+            axis = sorted(bp_of_b.values())
+            axis_lo, axis_hi = axis[0], axis[-1]
+            print(f"    base-pair axis spans {axis_lo}..{axis_hi} "
+                  f"(in {an} numbering)")
             print(f"    {'cutoff':>7} {'bp contacted':>13} {'longest run':>12} "
-                  f"{'runs':>6}  per-strand longest")
+                  f"{'runs':>6}  {'per-strand':>12}  note")
             for pname in sorted(prot):
                 for c in a.cutoffs:
                     on_a = contacted_sets.get((pname, an, c), set())
@@ -289,16 +293,24 @@ def main() -> None:
                     for nm, hits in ((an, on_a), (bn, on_b)):
                         pr = runs(sorted(hits))
                         per.append(f"{nm}:{max((h - l + 1 for l, h in pr), default=0)}")
+                    # Censoring has to be computed here too. An earlier
+                    # version hardcoded this to 0, which asserted the pooled
+                    # footprint was a measurement without checking - and on
+                    # 6CT9 one strand's own run does reach its construct end.
+                    hit = sorted(bps)
+                    at_end = hit[0] == axis_lo or hit[-1] == axis_hi
+                    note = ("LOWER BOUND: reaches the axis end" if at_end
+                            else "")
                     print(f"    {c:>5.1f} A {len(bps):>13} {longest:>12} "
-                          f"{len(rr):>6}  {' '.join(per)}")
+                          f"{len(rr):>6}  {' '.join(per):>12}  {note}")
                     rows.append({"protein_chain": pname,
                                  "nucleic_chain": f"{an}+{bn} pooled",
                                  "cutoff_angstrom": c, "nt_contacted": len(bps),
                                  "longest_contiguous_run": longest,
                                  "n_runs": len(rr),
                                  "construct_length": len(bp_of_b),
-                                 "reaches_construct_end": 0,
-                                 "contacted": ",".join(str(x) for x in sorted(bps))})
+                                 "reaches_construct_end": int(at_end),
+                                 "contacted": ",".join(str(x) for x in hit)})
             unpaired_b = [r.seqid.num for r in bres if r.seqid.num not in bp_of_b]
             if unpaired_b:
                 print(f"    note: {len(unpaired_b)} residue(s) of {bn} are "

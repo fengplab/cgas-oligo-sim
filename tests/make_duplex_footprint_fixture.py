@@ -35,7 +35,12 @@ def nucleotide(name, num, x, z):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--at-end", action="store_true",
+                    help="put the contacts at the start of the base-pair axis, "
+                         "so the pooled footprint is censored by the construct")
     a = ap.parse_args()
+    d_contacts = [1, 2, 3] if a.at_end else D_CONTACTS
+    e_contacts = [23, 24] if a.at_end else E_CONTACTS
 
     st = gemmi.Structure()
     st.name = "DUPFIX"
@@ -54,7 +59,7 @@ def main():
 
     p = gemmi.Chain("P")
     n = 0
-    for nt in D_CONTACTS:
+    for nt in d_contacts:
         n += 1
         res = gemmi.Residue()
         res.name = "ALA"
@@ -65,7 +70,7 @@ def main():
         atom.pos = gemmi.Position(0.0, REACH, RISE * nt)
         res.add_atom(atom)
         p.add_residue(res)
-    for nt in E_CONTACTS:
+    for nt in e_contacts:
         n += 1
         res = gemmi.Residue()
         res.name = "ALA"
@@ -81,10 +86,11 @@ def main():
     st.add_model(model)
     st.setup_entities()
     st.write_pdb(a.out)
-    pooled = sorted(set(D_CONTACTS) | {DNA_LEN + 1 - j for j in E_CONTACTS})
-    print(f"wrote {a.out}: D contacts {D_CONTACTS} (run {len(D_CONTACTS)}), "
-          f"E contacts {E_CONTACTS} (run {len(E_CONTACTS)}), "
-          f"pooled base pairs {pooled[0]}..{pooled[-1]} (run {len(pooled)})")
+    pooled = sorted(set(d_contacts) | {DNA_LEN + 1 - j for j in e_contacts})
+    print(f"wrote {a.out}: D contacts {d_contacts} (run {len(d_contacts)}), "
+          f"E contacts {e_contacts} (run {len(e_contacts)}), "
+          f"pooled base pairs {pooled[0]}..{pooled[-1]} (run {len(pooled)})"
+          + (", touching the axis start" if a.at_end else ""))
 
 
 if __name__ == "__main__":
