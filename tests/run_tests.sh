@@ -1358,12 +1358,12 @@ echo "native_footprint: footprint, censoring and the near-atom case; 1 refusal"
 
 echo "--- cif_for_genesis: make a structure readable by parser_cif.jl ---"
 # aa_2_cg.jl --mmCIF parses with its own reader, which crashes rather than
-# diagnoses. Three of its assumptions have bitten this project; the newest is
-# that every loop_ data row must have no more whitespace tokens than its loop
-# declared keys. 6CT9 fails that way at parser_cif.jl:144 with a 7-key loop.
+# diagnoses. Four of its assumptions have bitten this project; the fourth
+# decides the output FORMAT, so these tests cover both routes.
 rm -rf tests/out/cifgen && mkdir -p tests/out/cifgen
-# A loop with 7 keys and a row that tokenises to more, which is the exact shape
-# of the reported failure.
+
+# --- rule 3: a loop_ data row with more tokens than its loop declared keys.
+# 6CT9 failed this way at parser_cif.jl:144 with a 7-key loop.
 cat > tests/out/cifgen/bad.cif <<'BADCIF'
 data_BAD
 #
@@ -1392,37 +1392,34 @@ grep -q "index TABULAR_KEYS\[8\]" tests/out/cifgen/bad.txt || {
 grep -q "line 12:" tests/out/cifgen/bad.txt || {
     echo "FAIL: only the first row of the loop is being checked"
     cat tests/out/cifgen/bad.txt; exit 1; }
-# A blank line is the oldest of the three.
+
+# --- rule 1: a blank line, the oldest of the four.
 printf 'data_B2\n_cell.length_a 1.0\n\n_cell.length_b 2.0\n' \
     > tests/out/cifgen/blank.cif
 if python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/blank.cif \
         --check-only > /dev/null 2>&1; then
     echo "FAIL: a blank line was not caught"; exit 1
 fi
-# Rewriting a complex must keep every chain and pass the checks afterwards.
+
+# --- the mmCIF route is valid for PROTEIN ONLY (see rule 4 below), so the
+# mmCIF writer is exercised on a protein-only structure, as the pipeline does.
 python3 tests/make_duplex_footprint_fixture.py \
     --out tests/out/cifgen/complex.pdb > /dev/null
-python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/complex.pdb \
-    --out-cif tests/out/cifgen/complex.cif > tests/out/cifgen/write.txt
-python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/complex.cif \
+grep -E '^(ATOM|HETATM)' tests/out/cifgen/complex.pdb | awk '$0 ~ /^.{21}P/' \
+    > tests/out/cifgen/protein_only.pdb
+echo "END" >> tests/out/cifgen/protein_only.pdb
+python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/protein_only.pdb \
+    --out-cif tests/out/cifgen/protein.cif > /dev/null
+python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/protein.cif \
     --check-only > /dev/null
-python3 - <<'PYCHK'
-rep = open("tests/out/cifgen/write.txt").read()
-assert "D (0 aa, 24 nt)" in rep and "E (0 aa, 24 nt)" in rep, \
-    f"both DNA strands must survive the rewrite: {rep}"
-assert "P (5 aa, 0 nt)" in rep, f"the protein chain must survive: {rep}"
-body = open("tests/out/cifgen/complex.cif").read()
-assert body.count("\nATOM ") >= 50, "atom records are missing from the rewrite"
-assert "_atom_site.label_seq_id" in body, "label_seq_id column is absent"
-print("  over-long row and blank line caught; complex rewritten with all chains")
-PYCHK
-# A '.' label_seq_id is the reader's second failure mode, and it crashes in
-# mmCIF_to_AAMolecule AFTER the file has parsed as CIF. gemmi writes '.' for
-# every non-polymer residue, so a ligand, ion or water left in the model is
-# enough. 6CT9 reached that crash on its Zn and waters while this script was
-# reporting label_seq_id as checked without checking it.
+
+# --- rule 2: a '.' label_seq_id, which crashes in mmCIF_to_AAMolecule AFTER
+# the file has parsed as CIF. gemmi writes '.' for every non-polymer residue,
+# so a ligand, ion or water left in the model is enough. 6CT9 reached that
+# crash on its Zn and waters while this script was reporting label_seq_id as
+# checked without checking it.
 python3 - <<'PYDOT'
-body = open("tests/out/cifgen/complex.cif").read().splitlines(True)
+body = open("tests/out/cifgen/protein.cif").read().splitlines(True)
 keys = [l.strip() for l in body if l.strip().startswith("_atom_site.")]
 j = keys.index("_atom_site.label_seq_id")
 for i, l in enumerate(body):
@@ -1442,13 +1439,12 @@ fi
 grep -q "label_seq_id is '\.'" tests/out/cifgen/dot.txt || {
     echo "FAIL: the report does not name the offending value"
     cat tests/out/cifgen/dot.txt; exit 1; }
-# And the rewrite must REMOVE what carries the '.', while keeping both
+
+# --- the rewrite must REMOVE what carries the '.', while keeping both
 # polymers. prepare_structures.py drops nucleic acid as well; this path must
 # not, or there is nothing to coarse-grain.
-python3 tests/make_duplex_footprint_fixture.py \
-    --out tests/out/cifgen/het.pdb > /dev/null
 python3 - <<'PYHET'
-lines = [l for l in open("tests/out/cifgen/het.pdb")
+lines = [l for l in open("tests/out/cifgen/complex.pdb")
          if not l.startswith(("END", "MASTER"))]
 lines += [
  "HETATM 9001 ZN    ZN Z 501      10.000  10.000  10.000  1.00 20.00          ZN\n",
@@ -1457,26 +1453,61 @@ lines += [
  "END\n"]
 open("tests/out/cifgen/het.pdb", "w").writelines(lines)
 PYHET
+
+# --- rule 4, which decides the FORMAT: mmCIF must quote a value holding an
+# apostrophe, so every DNA sugar atom is written "C1'". The reader splits ATOM
+# lines with a plain split(), keeps the quotes, and looks up the element mass
+# by the name's first character -> KeyError: key '"' not found at
+# biomath.jl:276, 85% into the DNA stage. No mmCIF can carry nucleic acid
+# through this reader, so a complex must go as PDB.
+if python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/het.pdb \
+        --out-cif tests/out/cifgen/refused.cif \
+        > tests/out/cifgen/refused.txt 2>&1; then
+    echo "FAIL: writing mmCIF for a model with nucleic acid was allowed"
+    cat tests/out/cifgen/refused.txt; exit 1
+fi
+grep -q "apostrophe" tests/out/cifgen/refused.txt || {
+    echo "FAIL: the refusal does not name the cause"
+    cat tests/out/cifgen/refused.txt; exit 1; }
+[ ! -e tests/out/cifgen/refused.cif ] || {
+    echo "FAIL: a file the reader cannot read was still written"; exit 1; }
+
 python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/het.pdb \
-    --out-cif tests/out/cifgen/het.cif > /dev/null
-python3 - <<'PYCHK2'
-import collections
-body = open("tests/out/cifgen/het.cif").read()
-rows = [l.split() for l in body.splitlines() if l.startswith(("ATOM", "HETATM"))]
-keys = [l.strip() for l in body.splitlines() if l.strip().startswith("_atom_site.")]
-j = keys.index("_atom_site.label_seq_id")
-bad = [r[j] for r in rows if not r[j].lstrip("-").isdigit()]
-assert not bad, f"non-integer label_seq_id survived the rewrite: {bad[:3]}"
-assert not any("ZN" in r or "HOH" in r for r in rows), \
-    "the Zn or a water survived; the reader would crash on its '.'"
-by_chain = collections.Counter(r[keys.index("_atom_site.auth_asym_id")]
-                               for r in rows)
-assert by_chain["D"] == 24 and by_chain["E"] == 24, \
-    f"both DNA strands must survive remove_ligands_and_waters(): {by_chain}"
-assert by_chain["P"] == 5, f"the protein must survive: {by_chain}"
-print("  '.' caught; Zn and waters dropped, both DNA strands kept")
-PYCHK2
-echo "cif_for_genesis: 3 reader rules checked; a complex survives the rewrite"
+    --out-pdb tests/out/cifgen/het_genesis.pdb > tests/out/cifgen/pdb.txt
+python3 - <<'PYPDB'
+rows = [l for l in open("tests/out/cifgen/het_genesis.pdb")
+        if l.startswith(("ATOM", "HETATM"))]
+assert len(rows) == 53, f"expected 53 polymer atoms, got {len(rows)}"
+assert not any(l.startswith("HETATM") for l in rows), \
+    "the Zn or a water survived into the PDB"
+names = {l[12:16] for l in rows}
+assert any("'" in n for n in names), "no primed DNA atom name survived"
+assert not any('"' in n for n in names), \
+    "an atom name is quoted; PDB names must be bare"
+chains = {l[21] for l in rows}
+assert chains == {"D", "E", "P"}, f"chains lost in the PDB: {chains}"
+print("  mmCIF refused for nucleic acid; PDB written with bare primed names")
+PYPDB
+grep -q "WITHOUT --mmCIF" tests/out/cifgen/pdb.txt || {
+    echo "FAIL: the PDB report does not say to drop --mmCIF"; exit 1; }
+
+# And the checker flags quoted names in an mmCIF it is handed. gemmi writes it
+# here directly, since the script now refuses to produce one.
+python3 - <<'PYQ'
+import gemmi
+st = gemmi.read_structure("tests/out/cifgen/complex.pdb")
+st.setup_entities()
+st.make_mmcif_document().write_file("tests/out/cifgen/quoted.cif")
+PYQ
+if python3 bin/cif_for_genesis.py --in-structure tests/out/cifgen/quoted.cif \
+        --check-only > tests/out/cifgen/quoted.txt 2>&1; then
+    echo "FAIL: quoted atom names in an mmCIF complex were not caught"
+    cat tests/out/cifgen/quoted.txt; exit 1
+fi
+grep -q "is quoted" tests/out/cifgen/quoted.txt || {
+    echo "FAIL: the report does not name the quoting problem"
+    cat tests/out/cifgen/quoted.txt; exit 1; }
+echo "cif_for_genesis: 4 reader rules checked; both output routes exercised"
 
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
