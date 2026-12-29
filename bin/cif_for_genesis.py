@@ -42,6 +42,7 @@ import sys
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+LABEL_SEQ = "_atom_site.label_seq_id"
 
 
 def die(msg: str) -> None:
@@ -130,7 +131,24 @@ def check_reader_compatible(path: Path):
                 else:
                     keys = []          # a key-value line ends the loop context
                 continue
-            # a data row: checked against the loop's keys however many rows in
+            # a data row. label_seq_id first: mmCIF_to_AAMolecule does
+            # parse(Int, label_seq_id) per atom, so a '.' is an ArgumentError
+            # ("invalid base 10 digit '.'"). gemmi writes '.' for every
+            # non-polymer residue, so a ligand or a water left in the model
+            # crashes the reader AFTER the file has parsed as CIF. An earlier
+            # version of this script reported label_seq_id as checked without
+            # checking it, and 6CT9 got through on its Zn and waters.
+            if LABEL_SEQ in keys:
+                j = keys.index(LABEL_SEQ)
+                if j < len(words):
+                    try:
+                        int(words[j])
+                    except ValueError:
+                        problems.append(
+                            f"line {n}: label_seq_id is {words[j]!r}, which "
+                            "parse(Int, ...) rejects; a non-polymer residue "
+                            "(ligand, ion or water) is still in the model")
+            # then the loop width, however many rows in
             if keys and len(words) > len(keys):
                 problems.append(
                     f"line {n}: {len(words)} token(s) for a loop with "
@@ -175,6 +193,28 @@ def main() -> None:
     st.setup_entities()
     st.remove_alternative_conformations()
     st.remove_hydrogens()
+
+    # Ligands, ions and waters have no label_seq_id, so gemmi writes '.' and
+    # the reader's parse(Int, ...) raises on the first such atom. They are also
+    # not beads in any force field the pipeline uses, so dropping them costs
+    # nothing. 6CT9's Zn is one of these.
+    #
+    # UNLIKE prepare_structures.py, which drops nucleic acid too (its CG system
+    # must not contain the crystal DNA as well as the test oligo), NUCLEIC ACID
+    # IS KEPT here: the point of this path is to coarse-grain the complex.
+    # remove_ligands_and_waters() removes non-polymer residues only, so both
+    # polymers survive.
+    st.remove_ligands_and_waters()
+    # prepare_structures.py:477 records what this guards against, found on a
+    # real 6CT9: gemmi presents one mmCIF auth chain as SEVERAL Chain objects
+    # sharing a name (polymer part, het part, water). After the line above the
+    # het and water parts are empty but still present, so the model holds two
+    # chains both called "A" - one with 348 residues and one with 0. Dropping
+    # the empty ones and merging what remains makes names unique again.
+    st.remove_empty_chains()
+    st.merge_chain_parts()
+    st.setup_entities()
+
     model = st[0]
     kinds = {}
     for chain in model:
@@ -200,8 +240,8 @@ def main() -> None:
             sys.stderr.write(f"  {p}\n")
         die(f"{a.out_cif} still breaks parser_cif.jl's rules after rewriting; "
             "it has NOT been left in a state aa_2_cg.jl can read")
-    print(f"[cif_for_genesis] wrote {a.out_cif}; it satisfies the reader's "
-          "blank-line, label_seq_id and loop-width rules")
+    print(f"[cif_for_genesis] wrote {a.out_cif}; no blank line, no "
+          "non-integer label_seq_id, no over-wide loop row")
 
 
 if __name__ == "__main__":
