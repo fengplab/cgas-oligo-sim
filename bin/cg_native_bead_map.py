@@ -78,6 +78,87 @@ def _load(name: str, attrs: list[str]):
     return out
 
 
+def read_site_table(path):
+    """({site: {residues}}, {element: {residues}}, {name: provenance}).
+
+    Shared with site_occupancy.py, which imports it from here, so the two
+    cannot disagree about how docs/cgas_sites.tsv is read.
+    """
+    sites, elements, prov = {}, {}, {}
+    with open(path) as fh:
+        for line in fh:
+            if line.startswith("#") or not line.strip():
+                continue
+            f = line.rstrip("\n").split("\t")
+            if f[0] == "name":
+                continue
+            if len(f) < 3:
+                die(f"{path}: row {f[0]!r} has {len(f)} column(s), expected 4")
+            nums = set()
+            for part in f[2].split(","):
+                part = part.strip()
+                if "-" in part:
+                    lo, hi = (int(v) for v in part.split("-"))
+                    nums.update(range(lo, hi + 1))
+                elif part:
+                    nums.add(int(part))
+            (sites if f[1] == "binding_site" else elements)[f[0]] = nums
+            prov[f[0]] = f[3] if len(f) > 3 else ""
+    if not sites:
+        die(f"{path}: no binding_site rows; nothing to attribute contacts to")
+    return sites, elements, prov
+
+
+def protein_res_ids(structure_path, cg_residues):
+    """({cg residue number: author residue number}, names_were_checked).
+
+    cg_residues is [(cg_res_no, res_name)] in file order.
+
+    The .gro renumbers residues 1..N continuously and discards author
+    numbering, and a deposited model has internal gaps - 6CT9 has four, the
+    same breaks behind aa_2_cg.jl's "abnormal bond length" warnings. A
+    positional mapping would therefore be off by the cumulative gap size after
+    the first break, so every residue NAME is checked and a mismatch is fatal.
+
+    Shared with site_occupancy.py, which imports it from here so a bead map
+    written by this script and one annotated at analysis time cannot disagree.
+    """
+    import gemmi
+
+    st = gemmi.read_structure(structure_path)
+    st.setup_entities()
+    prot = {}
+    for ch in st[0]:
+        res = [r for r in ch
+               if gemmi.find_tabulated_residue(r.name)
+               and gemmi.find_tabulated_residue(r.name).is_amino_acid()]
+        if res:
+            prot[ch.name] = res
+    if len(prot) != 1:
+        die(f"{structure_path}: {len(prot)} protein chain(s); this maps a "
+            "single-chain complex. Author numbering cannot be assigned without "
+            "knowing which chain each CG bead came from.")
+    pchain, pres = next(iter(prot.items()))
+    if len(cg_residues) != len(pres):
+        die(f"{len(cg_residues)} CG protein residues against {len(pres)} amino "
+            f"acids in chain {pchain} of {structure_path}; the trajectory and "
+            "the structure are not the same molecule")
+    # A bead map written by merge_cg_system.py carries no residue names, so
+    # names_known is False and only the COUNT can be checked. That is a weaker
+    # guarantee than the native path's and the caller says so in its output
+    # rather than letting it pass as equivalent: a structure with the right
+    # number of residues but the wrong sequence would map silently.
+    names_known = any(c[1] for c in cg_residues)
+    if names_known:
+        bad = [(c[0], c[1], r.seqid.num, r.name)
+               for c, r in zip(cg_residues, pres) if c[1] != r.name]
+        if bad:
+            die(f"{len(bad)} CG protein residue(s) disagree with "
+                f"{structure_path} by name, first {bad[0]}; the mapping to "
+                "author numbering would be wrong")
+    return ({c[0]: r.seqid.num for c, r in zip(cg_residues, pres)}, names_known)
+
+
 def split_dna_strands_unequal(dna_atoms):
     """Group DNA residues into strands by the missing 5'-terminal DP bead.
 
@@ -237,55 +318,12 @@ def main() -> None:
     pro_atoms = [x for x in atoms if x["bead"] in PROTEIN_BEADS]
     res_id_of, site_of, element_of = {}, {}, {}
     if a.sites:
-        prot = {}
-        for ch in st[0]:
-            res = [r for r in ch
-                   if gemmi.find_tabulated_residue(r.name)
-                   and gemmi.find_tabulated_residue(r.name).is_amino_acid()]
-            if res:
-                prot[ch.name] = res
-        if len(prot) != 1:
-            die(f"{a.structure}: {len(prot)} protein chain(s); this maps a "
-                "single-chain complex. Author numbering cannot be assigned "
-                "without knowing which chain each CG bead came from.")
-        pchain, pres = next(iter(prot.items()))
         cg_res = []
         for x in pro_atoms:
             if not cg_res or cg_res[-1][0] != x["res_no"]:
                 cg_res.append((x["res_no"], x["res_name"]))
-        if len(cg_res) != len(pres):
-            die(f"{len(cg_res)} CG protein residues against {len(pres)} amino "
-                f"acids in chain {pchain}; the .gro and the structure are not "
-                "the same molecule")
-        bad = [(c[0], c[1], r.seqid.num, r.name)
-               for c, r in zip(cg_res, pres) if c[1] != r.name]
-        if bad:
-            die(f"{len(bad)} CG protein residue(s) disagree with the structure "
-                f"by name, first {bad[0]}; the mapping to author numbering "
-                "would be wrong")
-        for c, r in zip(cg_res, pres):
-            res_id_of[c[0]] = r.seqid.num
-
-        sites, elements = {}, {}
-        with open(a.sites) as fh:
-            for line in fh:
-                if line.startswith("#") or not line.strip():
-                    continue
-                f = line.rstrip("\n").split("\t")
-                if f[0] == "name":
-                    continue
-                nums = set()
-                for part in f[2].split(","):
-                    part = part.strip()
-                    if "-" in part:
-                        lo, hi = (int(v) for v in part.split("-"))
-                        nums.update(range(lo, hi + 1))
-                    elif part:
-                        nums.add(int(part))
-                (sites if f[1] == "binding_site" else elements)[f[0]] = nums
-        if not sites:
-            die(f"{a.sites}: no binding_site rows; nothing to attribute "
-                "contacts to")
+        res_id_of, _named = protein_res_ids(a.structure, cg_res)
+        sites, elements, _prov = read_site_table(a.sites)
         for cg_no, auth in res_id_of.items():
             site_of[cg_no] = ",".join(sorted(n for n, v in sites.items()
                                              if auth in v))
