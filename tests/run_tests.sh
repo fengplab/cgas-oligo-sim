@@ -1696,7 +1696,55 @@ assert "250:1" in occb, f"the off-site residue is not named: {occb}"
 print("  site A 4/6, site B 1/3 -> 0; key share 1.000 -> 0.800, "
       "element share 0.600, 250 named")
 PYSITE
-echo "site_occupancy: per-site coverage and on/off-site partition checked"
+# The PIPELINE's bead map, from merge_cg_system.py, has no res_id column - it
+# never sees author numbering. Annotating at analysis time from the reference
+# structure must give the SAME answer as a map that carries res_id, or the
+# pipeline output and the native reference would not be comparable.
+cut -f1-5 tests/out/sites/a.tsv > tests/out/sites/a_nores.tsv
+python3 bin/site_occupancy.py --run-dir tests/out/sites/run_a \
+    --bead-map tests/out/sites/a_nores.tsv --sites docs/cgas_sites.tsv \
+    --protein-structure tests/out/sites/a_m.pdb \
+    --contact-cutoff 5.0 --box-angstrom 200 \
+    --out-tsv tests/out/sites/a_nores.out.tsv > tests/out/sites/a_nores.txt
+python3 - <<'PYSAME'
+def table(path):
+    out = {}
+    with open(path) as fh:
+        fh.readline()
+        for l in fh:
+            f = l.rstrip("\n").split("\t")
+            out[(f[0], f[1])] = round(float(f[2]), 6)
+    return out
+
+# a_occ.txt came from the res_id map; this one was annotated at analysis time.
+got = table("tests/out/sites/a_nores.out.tsv")
+assert abs(got[("site_coverage", "A")] - 4 / 6) < 1e-6, got
+assert abs(got[("site_coverage", "B")] - 1 / 3) < 1e-6, got
+assert abs(got[("contact_partition", "share_structural_element")] - 3 / 5) < 1e-6, got
+# Mapping without residue names is a weaker check than the native path's, and
+# the output has to say so rather than let it pass as equivalent.
+rep = open("tests/out/sites/a_nores.txt").read()
+assert "RESIDUE COUNT only" in rep, f"the weaker guarantee is not stated: {rep}"
+print("  analysis-time annotation matches the res_id map, and says the check "
+      "was by count")
+PYSAME
+# The pipeline process must stay GATED on both parameters: the site table
+# cannot be applied without a structure to read author numbering from, and
+# enabling it must never be able to rehash a campaign in flight.
+grep -q "params.site_table && params.site_reference_structure" main.nf || {
+    echo "FAIL: SITE_OCCUPANCY is not gated on both parameters in main.nf"
+    exit 1; }
+grep -q "site_reference_structure = null" nextflow.config || {
+    echo "FAIL: site_reference_structure must default to null, or enabling "
+    echo "      the breakdown would change every existing run's task hashes"
+    exit 1; }
+# extract_occupancy.py must stay out of this: its headline number is already
+# published by a running campaign.
+git diff --name-only main -- bin/extract_occupancy.py 2>/dev/null | grep -q . && {
+    echo "FAIL: bin/extract_occupancy.py was modified; the per-site breakdown"
+    echo "      must not move a number the campaign has already produced"
+    exit 1; }
+echo "site_occupancy: per-site coverage, partition, analysis-time annotation, gating"
 
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"

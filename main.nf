@@ -28,6 +28,7 @@ include { ENUMERATE_ARMS    } from './modules/local/enumerate_arms/main.nf'
 include { GENESIS_SETUP     } from './modules/local/genesis_setup/main.nf'
 include { GENESIS_CG_RUN    } from './modules/local/genesis_cg_run/main.nf'
 include { EXTRACT_OCCUPANCY } from './modules/local/extract_occupancy/main.nf'
+include { SITE_OCCUPANCY    } from './modules/local/site_occupancy/main.nf'
 include { EXTRACT_POSES     } from './modules/local/extract_poses/main.nf'
 include { CALL_SITES        } from './modules/local/call_sites/main.nf'
 include { CROSS_ARM_REPORT  } from './modules/local/cross_arm_report/main.nf'
@@ -439,6 +440,22 @@ workflow {
 
         EXTRACT_OCCUPANCY(ch_occ_in)
 
+        // The per-site breakdown runs on the SAME trajectory and bead map,
+        // alongside occupancy rather than inside it, so no headline number a
+        // campaign has already produced can move. Gated on both parameters:
+        // the site table cannot be applied without a structure to read author
+        // numbering from, because GENESIS_SETUP's bead map carries none.
+        if (params.site_table && params.site_reference_structure) {
+            SITE_OCCUPANCY(
+                ch_occ_in,
+                file(params.site_table, checkIfExists: true),
+                file(params.site_reference_structure, checkIfExists: true)
+            )
+        } else if (params.site_reference_structure && !params.site_table) {
+            error "params.site_reference_structure is set but params.site_table " +
+                  "is not; there is nothing to attribute contacts to."
+        }
+
         // Occupancy is grouped BY ARM and called per arm. call_sites.py takes
         // no arm column and computes n_rep from replicate labels, which repeat
         // across arms, so one pooled table would average different force
@@ -483,6 +500,8 @@ workflow {
             .mix(GENESIS_SETUP.out.versions)
             .mix(GENESIS_CG_RUN.out.versions)
             .mix(EXTRACT_OCCUPANCY.out.versions)
+            .mix(params.site_table && params.site_reference_structure
+                 ? SITE_OCCUPANCY.out.versions : Channel.empty())
             .mix(ch_null_vers)
 
         // Every replicate in the job matrix must reach an occupancy table.
