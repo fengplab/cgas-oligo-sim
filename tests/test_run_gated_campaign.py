@@ -323,3 +323,79 @@ def test_unknown_argument_is_refused(env):
     r = run(env, extra=["--not-a-flag"])
     assert r.returncode != 0
     assert "unknown argument" in r.stderr
+
+
+def test_pipeline_parameters_reach_nextflow(env):
+    # These four used to be read ONLY by check_run_health and
+    # calibrate_thresholds, never by `nextflow run`, so the pipeline silently
+    # used nextflow.config's values. They agree at the defaults, which is why
+    # nothing looked wrong until one was overridden.
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = nf_calls(env)
+    assert len(calls) == 2
+    for call in calls:
+        for flag in ("--cg_nsteps", "--cg_crdout_period", "--contact_cutoff",
+                     "--equil_frac", "--footprint_min"):
+            assert flag in call, f"missing {flag} in: {call}"
+
+
+def test_footprint_min_defaults_to_the_calibrated_value(env):
+    # nextflow.config still carries footprint_min = 12, and the native 6CT9
+    # footprint is 10 bp at 12 A: the occupancy surface reads 0.000 at
+    # (12 A, fp=12), so the native complex fails that gate. Running the
+    # campaign at 12 would reject native-like binding in every replicate.
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for call in nf_calls(env):
+        assert "--footprint_min 10" in call, call
+
+
+def test_overridden_equil_frac_reaches_the_pipeline(env):
+    # The trap this fixes: setting --equil-frac moved only what the GATES
+    # measured, while occupancy was still extracted at the config default.
+    r = run(env, occupancy=[True] * 10, extra=["--equil-frac", "0.02"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    for call in nf_calls(env):
+        assert "--equil_frac 0.02" in call, call
+
+
+def test_site_reference_structure_is_forwarded_and_optional(env):
+    ref = env[0] / "data" / "ref.pdb"
+    ref.write_text("ATOM      1  CA  ALA A   1       0.000   0.000   0.000\n")
+    r = run(env, occupancy=[True] * 10,
+            extra=["--site-reference-structure", str(ref)])
+    assert r.returncode == 0, r.stdout + r.stderr
+    for call in nf_calls(env):
+        assert f"--site_reference_structure {ref}" in call, call
+
+
+def test_site_reference_structure_is_absent_by_default(env):
+    # SITE_OCCUPANCY is gated in main.nf; an empty flag would otherwise reach
+    # Nextflow as `--site_reference_structure ` and enable the process with no
+    # structure. A separate env because nf_calls() accumulates across runs.
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for call in nf_calls(env):
+        assert "--site_reference_structure" not in call, call
+
+
+def test_missing_site_reference_structure_is_refused_before_simulating(env):
+    r = run(env, extra=["--site-reference-structure", "/nope/ref.pdb"])
+    assert r.returncode != 0
+    assert "no such file" in r.stderr
+    # Nothing may have been simulated: Nextflow's own checkIfExists would only
+    # fail after the smoke had already run.
+    assert nf_calls(env) == []
+
+
+def test_smoke_only_stops_before_the_campaign(env):
+    r = run(env, occupancy=[True] * 10, extra=["--smoke-only"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = nf_calls(env)
+    assert len(calls) == 1, f"expected the smoke invocation alone, got {calls}"
+    assert "--cg_replicates 30" in calls[0], calls[0]
+    assert "stopping before the campaign" in r.stdout
+    # The work directory must be kept, or re-running without --smoke-only
+    # would re-simulate instead of resuming.
+    assert "Do NOT clear" in r.stdout

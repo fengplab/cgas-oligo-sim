@@ -98,6 +98,14 @@ SMOKE_REPLICATES=30; SMOKE_SHUFFLES=1; SMOKE_NULL_REPLICATES=5
 REPLICATES=100; SHUFFLES=50; NULL_REPLICATES=20
 MIN_BOUND_RATE=0.20
 BOX=550; CUTOFF_ELE=52; CONTACT_CUTOFF=12; EQUIL_FRAC=0.2
+# nextflow.config still carries footprint_min = 12. The native 6CT9 footprint
+# measured 10 bp at 12 A, and the occupancy surface reads 0.000 at
+# (12 A, fp=12) - the native complex itself fails that gate - so 12 would
+# reject native-like binding. The launcher forwards 10 explicitly rather than
+# leaving the config default to apply silently. Change both together.
+FOOTPRINT_MIN=10
+SITE_REF=""          # enables SITE_OCCUPANCY (see main.nf); off when empty
+SMOKE_ONLY=0
 START_MIN_GAP=52; START_SHELL_MAX=80
 NSTEPS=3000000; CRDOUT_PERIOD=10000
 PROFILE=slurm
@@ -126,6 +134,9 @@ while [ $# -gt 0 ]; do
         --box-angstrom) BOX="$2"; shift 2 ;;
         --cutoff-ele) CUTOFF_ELE="$2"; shift 2 ;;
         --contact-cutoff) CONTACT_CUTOFF="$2"; shift 2 ;;
+        --footprint-min) FOOTPRINT_MIN="$2"; shift 2 ;;
+        --site-reference-structure) SITE_REF="$2"; shift 2 ;;
+        --smoke-only) SMOKE_ONLY=1; shift ;;
         --equil-frac) EQUIL_FRAC="$2"; shift 2 ;;
         --start-min-gap) START_MIN_GAP="$2"; shift 2 ;;
         --start-shell-max) START_SHELL_MAX="$2"; shift 2 ;;
@@ -149,6 +160,11 @@ done
 for f in "$SMOKE_OLIGOS" "$OLIGOS" "$PREPARED" "$PANEL" "$STRUCTURES"; do
     [ -f "$f" ] || die "$f: no such file"
 done
+# Checked here rather than by Nextflow's checkIfExists, which would fail after
+# the smoke has already been simulated.
+if [ -n "$SITE_REF" ]; then
+    [ -f "$SITE_REF" ] || die "--site-reference-structure $SITE_REF: no such file"
+fi
 
 # The smoke's oligo must be one of the campaign's, byte for byte, or the
 # campaign will not reuse a single replicate. Checked here rather than
@@ -221,7 +237,10 @@ nf_run() {  # replicates, shuffles, null_replicates, oligos, panel, extra...
     local reps="$1" shuf="$2" nullreps="$3" oligos="$4" panel="$5"; shift 5
     local sim_flag=""
     [ "$SIMULATE_ONLY" -eq 1 ] && sim_flag="--simulate_only"
-    # shellcheck disable=SC2086  # PASSTHROUGH and sim_flag are deliberately split
+    local site_flag=""
+    [ -n "$SITE_REF" ] && site_flag="--site_reference_structure $SITE_REF"
+    # shellcheck disable=SC2086  # PASSTHROUGH, sim_flag and site_flag are
+    # deliberately split into separate words
     run nextflow run main.nf -profile "$PROFILE" $sim_flag \
         --oligos "$oligos" \
         --prepared_structures "$PREPARED" \
@@ -233,6 +252,12 @@ nf_run() {  # replicates, shuffles, null_replicates, oligos, panel, extra...
         --cg_box_size "$BOX" \
         --cg_start_min_gap "$START_MIN_GAP" \
         --cg_start_shell_max "$START_SHELL_MAX" \
+        --cg_nsteps "$NSTEPS" \
+        --cg_crdout_period "$CRDOUT_PERIOD" \
+        --contact_cutoff "$CONTACT_CUTOFF" \
+        --footprint_min "$FOOTPRINT_MIN" \
+        --equil_frac "$EQUIL_FRAC" \
+        $site_flag \
         --outdir "$OUTDIR" \
         -work-dir "$WORKDIR" \
         "$@" $PASSTHROUGH
@@ -373,6 +398,52 @@ else
     say "WARNING: calibrate_thresholds failed. It is a report, not a gate, so \
 the campaign continues; the thresholds are unchanged and can be calibrated \
 later against the same trajectories."
+fi
+
+# ------------------------------------------------- stage 5b (if enabled)
+# SITE_OCCUPANCY writes one table per replicate. Pooling them here is what
+# makes the breakdown readable from a smoke run without a separate step: the
+# per-replicate files stay published for anything finer.
+SITE_DIR="$OUTDIR/site_occupancy"
+if [ -n "$SITE_REF" ] && [ "$DRY_RUN" -eq 0 ]; then
+    say "=== per-site contact breakdown (report only) ==="
+    if [ -d "$SITE_DIR" ]; then
+        n_site=$(find "$SITE_DIR" -name '*_site_occupancy.tsv' | wc -l)
+        say "pooling $n_site per-replicate table(s) from $SITE_DIR"
+        # Mean of each metric's mean across replicates. awk, not python, so
+        # this cannot fail for a reason unrelated to the numbers.
+        find "$SITE_DIR" -name '*_site_occupancy.tsv' -exec cat {} + \
+            | awk -F'\t' '
+                $1 != "metric" && $1 != "" {
+                    key = $1 "\t" $2; sum[key] += $3; n[key]++
+                    if ($6 != "") denom[key] = $6
+                }
+                END {
+                    printf "  %-18s %-26s %8s %8s\n", "metric", "name",
+                           "mean", "denom"
+                    for (k in sum) {
+                        split(k, f, "\t")
+                        printf "  %-18s %-26s %8.3f %8s\n", f[1], f[2],
+                               sum[k] / n[k], (k in denom ? denom[k] : "-")
+                    }
+                }' | sort | tee -a "$LOG"
+        say "judge on/off-surface by share_structural_element, not by \
+share_key_residues: the key residues are a sparse marker set and read low \
+even for a native complex (6CT9 scores 0.072 at 12 A)."
+    else
+        say "WARNING: --site-reference-structure was given but $SITE_DIR does \
+not exist. SITE_OCCUPANCY is gated on params.site_table as well; check that \
+docs/cgas_sites.tsv is present."
+    fi
+fi
+
+if [ "$SMOKE_ONLY" -eq 1 ]; then
+    say "=== --smoke-only: stopping before the campaign ==="
+    say "Gates passed. To run the campaign over the SAME work directory, \
+re-run this script without --smoke-only; the campaign stage resumes, so the \
+smoke's replicates become its first replicates rather than throwaway work. \
+Do NOT clear $WORKDIR or .nextflow/ in between."
+    exit 0
 fi
 
 # ---------------------------------------------------------------- campaign
