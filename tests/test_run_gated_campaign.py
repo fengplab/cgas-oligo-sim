@@ -9,9 +9,11 @@ Nothing here touches Slurm, a container, or a real trajectory: `module` is
 faked too, and --profile is set to something inert.
 """
 import os
+import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 
 import pytest
 
@@ -110,6 +112,13 @@ def run(env, extra=None, occupancy=None):
             "--outdir", str(outdir),
             "--work-dir", str(tmp_path / "work"),
             "--profile", "test"]
+    # The gate scripts import numpy, scipy and gemmi, and stage 0 proves the
+    # interpreter can before the smoke is simulated. There is no pixi on PATH
+    # here, so tests name this interpreter unless they are testing stage 0
+    # itself.
+    if ((not extra or "--python-cmd" not in extra)
+            and not (extra and "--dry-run" in extra)):
+        args += ["--python-cmd", sys.executable]
     if extra:
         args += extra
     if occupancy is not None:
@@ -399,3 +408,43 @@ def test_smoke_only_stops_before_the_campaign(env):
     # The work directory must be kept, or re-running without --smoke-only
     # would re-simulate instead of resuming.
     assert "Do NOT clear" in r.stdout
+
+
+def test_gate_interpreter_is_checked_before_simulating(env):
+    # The real failure this prevents: check_run_health.py died with
+    # ModuleNotFoundError at stage 3, AFTER the smoke had simulated for 46
+    # minutes and 40 CPU hours, because the head job provisions no Python
+    # environment. Two seconds of import check replaces that.
+    r = run(env, occupancy=[True] * 10, extra=["--python-cmd", "/bin/false"])
+    assert r.returncode != 0
+    assert "cannot run" in r.stderr and "numpy" in r.stderr
+    assert nf_calls(env) == [], \
+        "the smoke must not be simulated when the gates cannot run"
+
+
+def test_gate_interpreter_defaults_to_pixi(env):
+    # pixi.toml pins numpy, scipy and gemmi and is this project's route for
+    # standalone steps, so it is the default rather than a bare python3.
+    r = run(env, extra=["--dry-run"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "pixi run python3 -c 'import numpy, scipy, gemmi'" in r.stdout
+
+
+def test_checks_run_under_the_configured_interpreter(env):
+    # Not just the preflight: every gate script has to use it too, or the
+    # import check would pass and the checks would still run under the wrong
+    # interpreter.
+    r = run(env, occupancy=[True] * 10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for name in ("check_placement.py", "check_run_health.py"):
+        assert f"{sys.executable} bin/{name}" in r.stdout, \
+            f"{name} did not run under the configured interpreter"
+    # calibrate_thresholds is called directly rather than through run(), so it
+    # is never echoed and cannot be checked from stdout. Asserted at the
+    # source instead, so a future edit cannot quietly put a bare python3 back.
+    body = (pathlib.Path(__file__).resolve().parents[1]
+            / "scripts" / "run_gated_campaign.sh").read_text()
+    assert "$PY_CMD bin/calibrate_thresholds.py" in body, \
+        "calibrate_thresholds is not using the configured interpreter"
+    assert "python3 bin/" not in body, \
+        "a bare `python3 bin/...` call remains; the head job has no numpy"

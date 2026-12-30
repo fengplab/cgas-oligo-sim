@@ -106,6 +106,14 @@ BOX=550; CUTOFF_ELE=52; CONTACT_CUTOFF=12; EQUIL_FRAC=0.2
 FOOTPRINT_MIN=10
 SITE_REF=""          # enables SITE_OCCUPANCY (see main.nf); off when empty
 SMOKE_ONLY=0
+# The gate scripts import numpy, scipy and gemmi. The head job has none of
+# them: `module load nextflow singularity` provisions neither, so a bare
+# `python3` is the system interpreter and check_run_health.py dies with
+# ModuleNotFoundError AFTER the smoke has already simulated. pixi is this
+# project's route for standalone steps (see pixi.toml's [tasks]); override with
+# --python-cmd to use a container instead, e.g.
+#   --python-cmd "singularity exec -B $PWD <image> python3"
+PY_CMD="pixi run python3"
 START_MIN_GAP=52; START_SHELL_MAX=80
 NSTEPS=3000000; CRDOUT_PERIOD=10000
 PROFILE=slurm
@@ -137,6 +145,7 @@ while [ $# -gt 0 ]; do
         --footprint-min) FOOTPRINT_MIN="$2"; shift 2 ;;
         --site-reference-structure) SITE_REF="$2"; shift 2 ;;
         --smoke-only) SMOKE_ONLY=1; shift ;;
+        --python-cmd) PY_CMD="$2"; shift 2 ;;
         --equil-frac) EQUIL_FRAC="$2"; shift 2 ;;
         --start-min-gap) START_MIN_GAP="$2"; shift 2 ;;
         --start-shell-max) START_SHELL_MAX="$2"; shift 2 ;;
@@ -291,6 +300,27 @@ if [ "$DRY_RUN" -eq 0 ]; then
     export SINGULARITY_CACHEDIR="$PWD/.singularity/cache"
 fi
 
+# ---------------------------------------------------------------- stage 0
+# Proving the gate interpreter works costs two seconds. Discovering it does not
+# costs the whole smoke: the first time stage 3 was ever reached, the smoke had
+# already burned 46 minutes and 40 CPU hours before ModuleNotFoundError.
+say "=== stage 0/5: gate interpreter ==="
+if [ "$DRY_RUN" -eq 1 ]; then
+    say "+ (dry run) $PY_CMD -c 'import numpy, scipy, gemmi'"
+else
+    say "+ $PY_CMD -c 'import numpy, scipy, gemmi'"
+    # shellcheck disable=SC2086  # PY_CMD is deliberately word-split
+    if ! $PY_CMD -c 'import numpy, scipy, gemmi' >> "$LOG" 2>&1; then
+        die "the gate scripts cannot run: '$PY_CMD' failed to import numpy, \
+scipy and gemmi. The head job provisions neither pixi nor a Python \
+environment by itself. Either make pixi available (pixi.toml pins all three), \
+or pass a container, e.g. --python-cmd \"singularity exec -B \$PWD \
+oras://docker.io/bradlem9/cgas-python:<tag> python3\". Checked here so the \
+smoke is not simulated first."
+    fi
+    say "gate interpreter OK: $PY_CMD has numpy, scipy and gemmi"
+fi
+
 # ---------------------------------------------------------------- stage 1
 say "=== stage 1/5: smoke run ==="
 nf_run "$SMOKE_REPLICATES" "$SMOKE_SHUFFLES" "$SMOKE_NULL_REPLICATES" \
@@ -328,13 +358,15 @@ fi
 
 # ---------------------------------------------------------------- stage 2
 say "=== stage 2/5: placement gate ==="
-run python3 bin/check_placement.py \
+# shellcheck disable=SC2086  # PY_CMD is deliberately word-split
+    run $PY_CMD bin/check_placement.py \
     --placement-dir "$RUN_DIR" --occ-dir "$OCC_DIR" \
     --expect-min "$START_MIN_GAP" --expect-max "$START_SHELL_MAX"
 
 # ---------------------------------------------------------------- stage 3
 say "=== stage 3/5: run health gate ==="
-run python3 bin/check_run_health.py \
+# shellcheck disable=SC2086  # PY_CMD is deliberately word-split
+    run $PY_CMD bin/check_run_health.py \
     --run-dir "$RUN_DIR" --occ-dir "$OCC_DIR" --bead-map "$BEAD_MAP" \
     --box-angstrom "$BOX" --cutoff-ele "$CUTOFF_ELE" \
     --contact-cutoff "$CONTACT_CUTOFF" --equil-frac "$EQUIL_FRAC" \
@@ -385,9 +417,10 @@ say "=== stage 5/5: threshold calibration (report only) ==="
 # Deliberately not a gate: these thresholds enter only the analysis steps, so
 # the surface can be read on return and extraction re-run against the same
 # trajectories with -resume.
+# shellcheck disable=SC2086  # PY_CMD is deliberately word-split
 if [ "$DRY_RUN" -eq 1 ]; then
     say "+ (dry run) calibrate_thresholds"
-elif python3 bin/calibrate_thresholds.py \
+elif $PY_CMD bin/calibrate_thresholds.py \
         --run-dir "$RUN_DIR" --bead-map "$BEAD_MAP" \
         --box-angstrom "$BOX" --equil-frac "$EQUIL_FRAC" \
         --out-grid "$OUTDIR/threshold_surface_${STAMP}.tsv" \
