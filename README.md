@@ -555,6 +555,18 @@ nextflow run main.nf -profile slurm,stub_local -stub-run \
 head -20 work/<hash>/.command.run   # expect -p, --ntasks, --cpus-per-task, --mem; no -t
 ```
 
+### Smoke run only
+
+`scripts/run_gated_campaign.sh --smoke-only` runs the smoke, evaluates all
+three gates and the threshold report, then stops. Re-running without the flag,
+over the same `--work-dir`, resumes: the smoke's replicates become the
+campaign's first replicates rather than throwaway work, so do not clear the
+work directory or `.nextflow/` in between.
+
+Add `--site-reference-structure <prepared cGAS structure>` and the smoke also
+reports the per-site contact breakdown, pooled across replicates, with the
+per-replicate tables kept under `<outdir>/site_occupancy/`.
+
 ### Contact by binding site (optional)
 
 Occupancy is one number per frame and says nothing about *where* on cGAS the
