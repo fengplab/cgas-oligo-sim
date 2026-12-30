@@ -1602,5 +1602,91 @@ grep -q "matches by sequence" tests/out/cgmap/bad.txt || {
     cat tests/out/cgmap/bad.txt; exit 1; }
 echo "cg_native_bead_map: blunt and overhang mapped; calibrate_thresholds reads it"
 
+echo "--- site_occupancy: contact broken down by cGAS binding site ---"
+# Occupancy alone is one number per frame and says nothing about WHERE on cGAS
+# the DNA sits. These fixtures put protein residues on real annotated
+# positions so every fraction below is checkable by hand.
+rm -rf tests/out/sites && mkdir -p tests/out/sites/run_a tests/out/sites/run_b
+python3 tests/make_duplex_footprint_fixture.py \
+    --out tests/out/sites/base.pdb > /dev/null
+python3 - <<'PYNUM'
+# 173,176,187,195 are site-A key residues and 328 is a site-B key residue;
+# 250 is in no annotated site. 173 is deliberately OUTSIDE the 175-198 spine
+# helix, so a bead can carry a site without carrying an element.
+for name, nums in (("a.pdb", [173, 176, 187, 195, 328]),
+                   ("b.pdb", [173, 176, 187, 195, 250])):
+    out, k, seen = [], -1, None
+    for l in open("tests/out/sites/base.pdb"):
+        if l.startswith(("ATOM", "HETATM")) and l[21] == "P":
+            if l[22:26] != seen:
+                seen = l[22:26]; k += 1
+            l = l[:22] + f"{nums[k]:>4d}" + l[26:]
+        out.append(l)
+    open("tests/out/sites/" + name, "w").writelines(out)
+PYNUM
+for v in a b; do
+    python3 tests/make_cg_gro_fixture.py --in-pdb tests/out/sites/$v.pdb \
+        --out-gro tests/out/sites/$v.gro --out-pdb tests/out/sites/${v}_m.pdb \
+        > /dev/null
+    python3 bin/cg_native_bead_map.py --gro tests/out/sites/$v.gro \
+        --structure tests/out/sites/${v}_m.pdb --sites docs/cgas_sites.tsv \
+        --out-npz tests/out/sites/run_$v/f.npz \
+        --out-bead-map tests/out/sites/$v.tsv > tests/out/sites/$v.txt
+    python3 bin/site_occupancy.py --run-dir tests/out/sites/run_$v \
+        --bead-map tests/out/sites/$v.tsv --sites docs/cgas_sites.tsv \
+        --contact-cutoff 5.0 --box-angstrom 200 > tests/out/sites/${v}_occ.txt
+done
+python3 - <<'PYSITE'
+import re
+
+def rows(path):
+    with open(path) as fh:
+        head = fh.readline().rstrip("\n").split("\t")
+        return [dict(zip(head, l.rstrip("\n").split("\t"))) for l in fh]
+
+a = {r["res_id"]: r for r in rows("tests/out/sites/a.tsv")
+     if r["role"] == "protein"}
+assert set(a) == {"173", "176", "187", "195", "328"}, sorted(a)
+assert a["173"]["site"] == "A" and a["173"]["element"] == "", \
+    f"173 is site A but outside the 175-198 spine helix: {a['173']}"
+for n in ("176", "187", "195"):
+    assert a[n]["site"] == "A" and a[n]["element"] == "spine_helix", a[n]
+assert a["328"]["site"] == "B" and a["328"]["element"] == "", a["328"]
+# Residues named in a site but absent from the model must stay in the
+# denominator and be reported, or coverage is inflated.
+rep = open("tests/out/sites/a.txt").read()
+assert "A 4/6" in rep and "B 1/3" in rep, rep
+assert "384, 407" in rep, f"absent site-A residues are not reported: {rep}"
+
+def frac(path, site):
+    for line in open(path):
+        f = line.split()
+        if len(f) > 3 and f[0] == site:
+            return float(f[1])
+    raise AssertionError(f"no row for site {site} in {path}")
+
+def onsite(path):
+    m = re.search(r"mean ([0-9.]+), median", open(path).read())
+    assert m, open(path).read()
+    return float(m.group(1))
+
+# 4 of site A's 6 key residues contact, 1 of site B's 3, none of C's 11.
+# The report prints three decimals, so the tolerance is 1e-3, not 1e-6.
+assert abs(frac("tests/out/sites/a_occ.txt", "A") - 4 / 6) < 1e-3
+assert abs(frac("tests/out/sites/a_occ.txt", "B") - 1 / 3) < 1e-3
+assert frac("tests/out/sites/a_occ.txt", "C") == 0.0
+# Every contacting bead is in a site here, so the on-site share is 1.
+assert abs(onsite("tests/out/sites/a_occ.txt") - 1.0) < 1e-3
+# Variant b swaps the site-B residue for 250, which is in no site: site B drops
+# to zero and one contacting bead in five is off-site.
+assert frac("tests/out/sites/b_occ.txt", "B") == 0.0
+assert abs(frac("tests/out/sites/b_occ.txt", "A") - 4 / 6) < 1e-3
+assert abs(onsite("tests/out/sites/b_occ.txt") - 0.8) < 1e-3
+occb = open("tests/out/sites/b_occ.txt").read()
+assert "250:1" in occb, f"the off-site residue is not named: {occb}"
+print("  site A 4/6, site B 1/3 -> 0, on-site share 1.000 -> 0.800, 250 named")
+PYSITE
+echo "site_occupancy: per-site coverage and on/off-site partition checked"
+
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
