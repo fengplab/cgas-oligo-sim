@@ -1509,5 +1509,98 @@ grep -q "is quoted" tests/out/cifgen/quoted.txt || {
     cat tests/out/cifgen/quoted.txt; exit 1; }
 echo "cif_for_genesis: 4 reader rules checked; both output routes exercised"
 
+echo "--- cg_native_bead_map: the native structure in the pipeline's units ---"
+# footprint_min can only be judged against the native footprint if the native
+# structure is measured by the SAME code, so the converter's output has to be
+# accepted by calibrate_thresholds.py, which imports extract_occupancy's own
+# contiguous_runs() and load_frames().
+rm -rf tests/out/cgmap && mkdir -p tests/out/cgmap/run
+python3 tests/make_duplex_footprint_fixture.py \
+    --out tests/out/cgmap/complex.pdb > /dev/null
+python3 tests/make_cg_gro_fixture.py --in-pdb tests/out/cgmap/complex.pdb \
+    --out-gro tests/out/cgmap/blunt.gro --out-pdb tests/out/cgmap/blunt.pdb \
+    > /dev/null
+python3 bin/cg_native_bead_map.py --gro tests/out/cgmap/blunt.gro \
+    --structure tests/out/cgmap/blunt.pdb \
+    --out-npz tests/out/cgmap/run/blunt.npz \
+    --out-bead-map tests/out/cgmap/blunt.tsv > tests/out/cgmap/blunt.txt
+# A deposited complex has an overhang, which the pipeline's blunt-duplex rule
+# (merge_cg_system.split_dna_strands) refuses. 6CT9 is 13 nt against 16.
+python3 tests/make_cg_gro_fixture.py --in-pdb tests/out/cgmap/complex.pdb \
+    --out-gro tests/out/cgmap/over.gro --out-pdb tests/out/cgmap/over.pdb \
+    --trim-5prime 3 > /dev/null
+python3 bin/cg_native_bead_map.py --gro tests/out/cgmap/over.gro \
+    --structure tests/out/cgmap/over.pdb \
+    --out-npz tests/out/cgmap/over.npz \
+    --out-bead-map tests/out/cgmap/over.tsv > tests/out/cgmap/over.txt
+python3 - <<'PYMAP'
+import collections
+
+def rows(path):
+    with open(path) as fh:
+        head = fh.readline().rstrip("\n").split("\t")
+        assert head == ["bead_index", "role", "nt_index", "strand", "copy"], head
+        return [dict(zip(head, l.rstrip("\n").split("\t"))) for l in fh]
+
+blunt, over = rows("tests/out/cgmap/blunt.tsv"), rows("tests/out/cgmap/over.tsv")
+
+# bead_index must be 0..N-1 with no gaps or extract_occupancy refuses it, and
+# an off-by-one here would index the coordinate array one bead out.
+for name, r in (("blunt", blunt), ("overhang", over)):
+    idx = [int(x["bead_index"]) for x in r]
+    assert idx == list(range(len(r))), f"{name}: bead_index is not 0..N-1"
+
+# 5 CA + two strands of 24 nt at 3 beads each less the 5'-terminal DP
+assert len(blunt) == 5 + 2 * (24 * 3 - 1) == 147, len(blunt)
+bc = collections.Counter(x["role"] for x in blunt)
+assert bc["protein"] == 5 and bc["dna"] == 142 and not bc["dna_unpaired"], bc
+nts = sorted({int(x["nt_index"]) for x in blunt if x["role"] == "dna"})
+assert nts == list(range(1, 25)), f"blunt axis is not 1..24: {nts[:5]}...{nts[-3:]}"
+# both strands must reach every base pair, or the pooling in
+# extract_occupancy.py:245 would double-count one strand and miss the other
+for s in ("1", "2"):
+    got = sorted({int(x["nt_index"]) for x in blunt
+                  if x["role"] == "dna" and x["strand"] == s})
+    assert got == list(range(1, 25)), f"strand {s} covers {len(got)} of 24 bp"
+
+# The overhang's unpaired nucleotides keep their rows but are excluded from the
+# measurement: neither role == "dna" nor role == "protein" matches.
+oc = collections.Counter(x["role"] for x in over)
+assert oc["dna_unpaired"] == 9, f"expected 9 unpaired BEADS (3 nt), got {oc}"
+assert oc["protein"] == 5 and oc["dna"] == 124, oc
+onts = sorted({int(x["nt_index"]) for x in over if x["role"] == "dna"})
+assert onts == list(range(1, 22)), f"overhang axis is not 1..21: {onts}"
+
+# The summary must agree with the file it wrote. An earlier version counted
+# unpaired RESIDUES and reported them as beads, saying 3 where the file held 9.
+rep = open("tests/out/cgmap/over.txt").read()
+assert "dna 124" in rep and "dna_unpaired 9" in rep, rep
+assert "4..24 (21 bp" in rep, f"the axis is not reported from the structure: {rep}"
+print("  bead_index 0-based; blunt axis 1..24 on both strands; overhang 21 bp + 9 unpaired beads")
+PYMAP
+# The real check: the pipeline's own calibrator reads it and reports a footprint.
+python3 bin/calibrate_thresholds.py --run-dir tests/out/cgmap/run \
+    --bead-map tests/out/cgmap/blunt.tsv --box-angstrom 200 --equil-frac 0 \
+    --cutoffs 8 12 --footprints 6 12 > tests/out/cgmap/calib.txt
+grep -q "duplex 24 nt" tests/out/cgmap/calib.txt || {
+    echo "FAIL: the calibrator did not read the converted duplex"
+    cat tests/out/cgmap/calib.txt; exit 1; }
+grep -q "1 analysed frames" tests/out/cgmap/calib.txt || {
+    echo "FAIL: the one-frame npz was not analysed (equil_frac discarded it?)"
+    cat tests/out/cgmap/calib.txt; exit 1; }
+# Strand identity comes from the sequence, not from chain order, and a .gro
+# that is not the same molecule must be refused rather than mapped.
+if python3 bin/cg_native_bead_map.py --gro tests/out/cgmap/blunt.gro \
+        --structure tests/out/cgmap/over.pdb \
+        --out-npz tests/out/cgmap/bad.npz \
+        --out-bead-map tests/out/cgmap/bad.tsv > tests/out/cgmap/bad.txt 2>&1; then
+    echo "FAIL: a .gro and structure with different sequences were accepted"
+    cat tests/out/cgmap/bad.txt; exit 1
+fi
+grep -q "matches by sequence" tests/out/cgmap/bad.txt || {
+    echo "FAIL: the refusal does not name the sequence mismatch"
+    cat tests/out/cgmap/bad.txt; exit 1; }
+echo "cg_native_bead_map: blunt and overhang mapped; calibrate_thresholds reads it"
+
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
