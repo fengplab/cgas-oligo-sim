@@ -10,8 +10,18 @@ counts the same as one engaging site A. This reports, per frame and pooled:
     residues with at least one bead in contact. The denominator is the site's
     published KEY residues, so the number means "how many of the critical
     contacts are made", not "how much surface is covered".
-  * how contact is PARTITIONED - the share of contacting protein beads that
-    fall in an annotated site versus outside every annotated site.
+  * how contact is PARTITIONED - the share of contacting protein beads in a
+    site's key residues, in an annotated structural element, and outside
+    everything.
+
+The partition is reported against the ELEMENTS as well as the key residues,
+and that distinction is the point. The key residues are a sparse marker set -
+6, 3 and 11 residues out of 348 - so a perfect native complex scores about 0.07
+against them, which says nothing. Native 6CT9 at 12 A has 83 contacting beads
+of which exactly the 6 site-A key residues are "on site", while residues
+175-183 of the spine helix are called off-site despite being the same binding
+surface. The elements are the surfaces; the key residues are the critical
+contacts within them.
 
 The two answer different questions and can disagree: a frame can make most of
 site A (high coverage) while most of its contact is elsewhere (low on-site
@@ -58,42 +68,33 @@ def _load_frames():
     return mod.load_frames
 
 
-def read_sites(path):
-    """({site: {residues}}, {element: {residues}}, {name: provenance})."""
-    sites, elements, prov = {}, {}, {}
-    with open(path) as fh:
-        for line in fh:
-            if line.startswith("#") or not line.strip():
-                continue
-            f = line.rstrip("\n").split("\t")
-            if f[0] == "name":
-                continue
-            if len(f) < 3:
-                die(f"{path}: row {f[0]!r} has {len(f)} column(s), expected 4")
-            nums = set()
-            for part in f[2].split(","):
-                part = part.strip()
-                if "-" in part:
-                    lo, hi = (int(v) for v in part.split("-"))
-                    nums.update(range(lo, hi + 1))
-                elif part:
-                    nums.add(int(part))
-            (sites if f[1] == "binding_site" else elements)[f[0]] = nums
-            prov[f[0]] = f[3] if len(f) > 3 else ""
-    if not sites:
-        die(f"{path}: no binding_site rows; nothing to attribute contacts to")
-    return sites, elements, prov
+def _shared(names):
+    """Import cg_native_bead_map by path for the annotation logic.
+
+    The site-table reader and the author-numbering mapper live there, so a bead
+    map written by that script and one annotated here cannot disagree.
+    """
+    path = os.path.join(HERE, "cg_native_bead_map.py")
+    if not os.path.exists(path):
+        die(f"{path} not found; this reuses its site-table and residue mapping")
+    spec = importlib.util.spec_from_file_location("cg_native_bead_map", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = []
+    for n in names:
+        if not hasattr(mod, n):
+            die(f"cg_native_bead_map.py has no {n}(); the shared code moved")
+        out.append(getattr(mod, n))
+    return out
 
 
 def read_bead_map(path):
     rows = []
     with open(path) as fh:
         head = fh.readline().rstrip("\n").split("\t")
-        for col in ("bead_index", "role", "res_id", "site"):
+        for col in ("bead_index", "role"):
             if col not in head:
-                die(f"{path} has no {col!r} column. Rebuild it with "
-                    "cg_native_bead_map.py --sites, which adds res_id, site "
-                    "and element.")
+                die(f"{path} has no {col!r} column")
         for line in fh:
             rows.append(dict(zip(head, line.rstrip("\n").split("\t"))))
     idx = [int(r["bead_index"]) for r in rows]
@@ -110,6 +111,13 @@ def main() -> None:
                     help="directory searched for *.dcd and *.npz")
     ap.add_argument("--bead-map", required=True)
     ap.add_argument("--sites", required=True, help="docs/cgas_sites.tsv")
+    ap.add_argument("--protein-structure",
+                    help="the ATOMIC structure the protein beads came from. "
+                         "Required when the bead map has no res_id column, "
+                         "which is every map merge_cg_system.py writes: it "
+                         "never sees author numbering.")
+    ap.add_argument("--out-tsv", help="write the figures here as well as to "
+                                      "stdout, for a pipeline to publish")
     ap.add_argument("--contact-cutoff", type=float, required=True,
                     help="Angstrom; use the run's contact_cutoff")
     ap.add_argument("--box-angstrom", type=float,
@@ -131,9 +139,50 @@ def main() -> None:
             die(f"--contact-cutoff ({a.contact_cutoff:g} A) must be under half "
                 f"the box ({a.box_angstrom / 2:g} A)")
 
-    sites, elements, prov = read_sites(a.sites)
+    read_site_table, protein_res_ids = _shared(
+        ["read_site_table", "protein_res_ids"])
+    sites, elements, prov = read_site_table(a.sites)
     rows = read_bead_map(a.bead_map)
     load_frames = _load_frames()
+
+    # Annotate here when the map lacks res_id. Doing it at ANALYSIS time is
+    # deliberate: adding res_id in merge_cg_system.py would change
+    # GENESIS_SETUP's inputs, and under cache 'deep' that rehashes and re-runs
+    # every setup task of a campaign already in flight.
+    if "res_id" not in rows[0]:
+        if not a.protein_structure:
+            die(f"{a.bead_map} has no res_id column, so --protein-structure is "
+                "required to map CG protein residues to author numbering")
+        # One CA bead per residue: merge_cg_system.py restricts protein beads to
+        # {"CA"} and fails on anything else, so the i-th protein bead of a copy
+        # IS its i-th residue. That is a property of AICG2+, not an inference
+        # from file order. Copies map separately against the same structure.
+        by_copy = {}
+        for r in rows:
+            if r["role"] == "protein":
+                by_copy.setdefault(r.get("copy", "1"), []).append(r)
+        if not by_copy:
+            die(f"{a.bead_map} has no protein beads to annotate")
+        for cp, prot in sorted(by_copy.items()):
+            mapping, named = protein_res_ids(a.protein_structure,
+                                             [(i, "") for i in range(len(prot))])
+            for i, r in enumerate(prot):
+                r["res_id"] = str(mapping[i])
+                auth = mapping[i]
+                r["site"] = ",".join(sorted(n for n, v in sites.items()
+                                            if auth in v))
+                r["element"] = ",".join(sorted(n for n, v in elements.items()
+                                               if auth in v))
+            if not named:
+                print(f"  NOTE: copy {cp} mapped to author numbering by RESIDUE "
+                      f"COUNT only ({len(prot)} beads). This bead map carries "
+                      "no residue names, so a structure with the right count "
+                      "and the wrong sequence would map silently; the native "
+                      "path checks every name.")
+        for r in rows:
+            r.setdefault("res_id", "")
+            r.setdefault("site", "")
+            r.setdefault("element", "")
 
     dna_rows = [i for i, r in enumerate(rows) if r["role"] == "dna"]
     pro_rows = [i for i, r in enumerate(rows) if r["role"] == "protein"]
@@ -170,7 +219,8 @@ def main() -> None:
         return w
 
     cover = {n: [] for n in sites}
-    on_site_share, n_frames, contact_frames = [], 0, 0
+    share_key, share_elem, share_either, n_touching = [], [], [], []
+    n_frames, contact_frames = 0, 0
     off_res = collections.Counter()
     for t in trajs:
         frames = load_frames(t, len(rows))
@@ -192,10 +242,14 @@ def main() -> None:
                             if rows[i]["res_id"]}
             for n in sites:
                 cover[n].append(len(sites[n] & res_touching) / len(sites[n]))
-            in_any = {i for i in touching
-                      if rows[i]["site"]}
-            on_site_share.append(len(in_any) / len(touching))
-            for i in touching - in_any:
+            in_key = {i for i in touching if rows[i]["site"]}
+            in_elem = {i for i in touching if rows[i].get("element")}
+            in_either = in_key | in_elem
+            share_key.append(len(in_key) / len(touching))
+            share_elem.append(len(in_elem) / len(touching))
+            share_either.append(len(in_either) / len(touching))
+            n_touching.append(len(touching))
+            for i in touching - in_either:
                 if rows[i]["res_id"]:
                     off_res[int(rows[i]["res_id"])] += 1
 
@@ -215,19 +269,46 @@ def main() -> None:
               f"{v.max():>7.3f}  {sorted(sites[n])}")
 
     print("\n== Where the contact is ==")
-    if on_site_share:
-        v = np.array(on_site_share)
-        print(f"  share of contacting protein beads inside an annotated site:")
-        print(f"    mean {v.mean():.3f}, median {np.median(v):.3f}, "
-              f"min {v.min():.3f}, max {v.max():.3f}")
-        print(f"  so off-site on average: {1 - v.mean():.3f}")
+    if share_either:
+        nt = np.array(n_touching)
+        print(f"  contacting protein beads per frame: mean {nt.mean():.1f}, "
+              f"median {np.median(nt):.0f}, max {nt.max()}")
+        print(f"    {'of those':<34} {'mean':>7} {'median':>7}")
+        for label, v in (("in a site's KEY residues", np.array(share_key)),
+                         ("in a structural ELEMENT", np.array(share_elem)),
+                         ("in either", np.array(share_either))):
+            print(f"    {label:<34} {v.mean():>7.3f} {np.median(v):>7.3f}")
+        off = 1 - np.array(share_either)
+        print(f"    {'outside every annotation':<34} {off.mean():>7.3f} "
+              f"{np.median(off):>7.3f}")
+        print("  The key-residue row is a SPARSE marker set, so it reads low "
+              "even for a\n  native complex; judge on/off-surface by the "
+              "element row.")
         if off_res:
             top = off_res.most_common(12)
-            print("  most-contacted residues OUTSIDE every annotated site "
+            print("  most-contacted residues outside EVERY annotation "
                   "(residue: frames):")
             print("    " + ", ".join(f"{r}:{c}" for r, c in top))
     else:
         print("  no frame had any protein-DNA contact at this cutoff")
+
+    if a.out_tsv:
+        with open(a.out_tsv, "w") as fh:
+            fh.write("metric\tname\tmean\tmedian\tmax\tdenominator\n")
+            for n in sorted(sites):
+                v = np.array(cover[n])
+                fh.write(f"site_coverage\t{n}\t{v.mean():.6f}\t"
+                         f"{np.median(v):.6f}\t{v.max():.6f}\t{len(sites[n])}\n")
+            for label, v in (("share_key_residues", share_key),
+                             ("share_structural_element", share_elem),
+                             ("share_either", share_either)):
+                arr = np.array(v) if v else np.array([0.0])
+                fh.write(f"contact_partition\t{label}\t{arr.mean():.6f}\t"
+                         f"{np.median(arr):.6f}\t{arr.max():.6f}\t\n")
+            nt = np.array(n_touching) if n_touching else np.array([0])
+            fh.write(f"contact_partition\tcontacting_beads\t{nt.mean():.6f}\t"
+                     f"{np.median(nt):.6f}\t{nt.max():.6f}\t\n")
+        print(f"\nwrote {a.out_tsv}")
 
 
 if __name__ == "__main__":

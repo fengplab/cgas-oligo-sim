@@ -1665,28 +1665,86 @@ def frac(path, site):
             return float(f[1])
     raise AssertionError(f"no row for site {site} in {path}")
 
-def onsite(path):
-    m = re.search(r"mean ([0-9.]+), median", open(path).read())
-    assert m, open(path).read()
-    return float(m.group(1))
+def share(path, label):
+    for line in open(path):
+        if label in line:
+            return float(line.split()[-2])
+    raise AssertionError(f"no {label!r} row in {path}:\n{open(path).read()}")
 
 # 4 of site A's 6 key residues contact, 1 of site B's 3, none of C's 11.
 # The report prints three decimals, so the tolerance is 1e-3, not 1e-6.
 assert abs(frac("tests/out/sites/a_occ.txt", "A") - 4 / 6) < 1e-3
 assert abs(frac("tests/out/sites/a_occ.txt", "B") - 1 / 3) < 1e-3
 assert frac("tests/out/sites/a_occ.txt", "C") == 0.0
-# Every contacting bead is in a site here, so the on-site share is 1.
-assert abs(onsite("tests/out/sites/a_occ.txt") - 1.0) < 1e-3
+# Every contacting bead is in a site here, so the key-residue share is 1. The
+# ELEMENT share is 3/5, because 176/187/195 are in the 175-198 spine helix
+# while 173 and 328 are not - that gap is why the partition is reported against
+# elements as well: the key residues are a sparse marker set and read low even
+# for a native complex (6CT9 scores 0.072 at 12 A against them).
+assert abs(share("tests/out/sites/a_occ.txt", "KEY residues") - 1.0) < 1e-3
+assert abs(share("tests/out/sites/a_occ.txt", "structural ELEMENT") - 3 / 5) < 1e-3
+assert abs(share("tests/out/sites/a_occ.txt", "outside every") - 0.0) < 1e-3
 # Variant b swaps the site-B residue for 250, which is in no site: site B drops
 # to zero and one contacting bead in five is off-site.
 assert frac("tests/out/sites/b_occ.txt", "B") == 0.0
 assert abs(frac("tests/out/sites/b_occ.txt", "A") - 4 / 6) < 1e-3
-assert abs(onsite("tests/out/sites/b_occ.txt") - 0.8) < 1e-3
+assert abs(share("tests/out/sites/b_occ.txt", "KEY residues") - 0.8) < 1e-3
+assert abs(share("tests/out/sites/b_occ.txt", "structural ELEMENT") - 3 / 5) < 1e-3
+assert abs(share("tests/out/sites/b_occ.txt", "outside every") - 0.2) < 1e-3
 occb = open("tests/out/sites/b_occ.txt").read()
 assert "250:1" in occb, f"the off-site residue is not named: {occb}"
-print("  site A 4/6, site B 1/3 -> 0, on-site share 1.000 -> 0.800, 250 named")
+print("  site A 4/6, site B 1/3 -> 0; key share 1.000 -> 0.800, "
+      "element share 0.600, 250 named")
 PYSITE
-echo "site_occupancy: per-site coverage and on/off-site partition checked"
+# The PIPELINE's bead map, from merge_cg_system.py, has no res_id column - it
+# never sees author numbering. Annotating at analysis time from the reference
+# structure must give the SAME answer as a map that carries res_id, or the
+# pipeline output and the native reference would not be comparable.
+cut -f1-5 tests/out/sites/a.tsv > tests/out/sites/a_nores.tsv
+python3 bin/site_occupancy.py --run-dir tests/out/sites/run_a \
+    --bead-map tests/out/sites/a_nores.tsv --sites docs/cgas_sites.tsv \
+    --protein-structure tests/out/sites/a_m.pdb \
+    --contact-cutoff 5.0 --box-angstrom 200 \
+    --out-tsv tests/out/sites/a_nores.out.tsv > tests/out/sites/a_nores.txt
+python3 - <<'PYSAME'
+def table(path):
+    out = {}
+    with open(path) as fh:
+        fh.readline()
+        for l in fh:
+            f = l.rstrip("\n").split("\t")
+            out[(f[0], f[1])] = round(float(f[2]), 6)
+    return out
+
+# a_occ.txt came from the res_id map; this one was annotated at analysis time.
+got = table("tests/out/sites/a_nores.out.tsv")
+assert abs(got[("site_coverage", "A")] - 4 / 6) < 1e-6, got
+assert abs(got[("site_coverage", "B")] - 1 / 3) < 1e-6, got
+assert abs(got[("contact_partition", "share_structural_element")] - 3 / 5) < 1e-6, got
+# Mapping without residue names is a weaker check than the native path's, and
+# the output has to say so rather than let it pass as equivalent.
+rep = open("tests/out/sites/a_nores.txt").read()
+assert "RESIDUE COUNT only" in rep, f"the weaker guarantee is not stated: {rep}"
+print("  analysis-time annotation matches the res_id map, and says the check "
+      "was by count")
+PYSAME
+# The pipeline process must stay GATED on both parameters: the site table
+# cannot be applied without a structure to read author numbering from, and
+# enabling it must never be able to rehash a campaign in flight.
+grep -q "params.site_table && params.site_reference_structure" main.nf || {
+    echo "FAIL: SITE_OCCUPANCY is not gated on both parameters in main.nf"
+    exit 1; }
+grep -q "site_reference_structure = null" nextflow.config || {
+    echo "FAIL: site_reference_structure must default to null, or enabling "
+    echo "      the breakdown would change every existing run's task hashes"
+    exit 1; }
+# extract_occupancy.py must stay out of this: its headline number is already
+# published by a running campaign.
+git diff --name-only main -- bin/extract_occupancy.py 2>/dev/null | grep -q . && {
+    echo "FAIL: bin/extract_occupancy.py was modified; the per-site breakdown"
+    echo "      must not move a number the campaign has already produced"
+    exit 1; }
+echo "site_occupancy: per-site coverage, partition, analysis-time annotation, gating"
 
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"

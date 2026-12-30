@@ -555,6 +555,44 @@ nextflow run main.nf -profile slurm,stub_local -stub-run \
 head -20 work/<hash>/.command.run   # expect -p, --ntasks, --cpus-per-task, --mem; no -t
 ```
 
+### Contact by binding site (optional)
+
+Occupancy is one number per frame and says nothing about *where* on cGAS the
+DNA sits. `SITE_OCCUPANCY` runs alongside `EXTRACT_OCCUPANCY` on the same
+trajectory and bead map and reports two things per replicate:
+
+* how much of each binding site is bound, as the fraction of that site's
+  published key residues with a bead in contact;
+* how contact is partitioned - the share of contacting protein beads in a
+  site's key residues, in an annotated structural element, and outside
+  everything. Judge on-surface by the **element** row: the key residues are a
+  sparse marker set, so they read low even for a native complex.
+
+The definitions live in `docs/cgas_sites.tsv`, one row per site or structural
+element with its provenance, in human UniProt Q8N884 numbering. Edit that file
+rather than any script to change what counts as a site.
+
+It is **off by default**. Both parameters must be set:
+
+```bash
+--site_table docs/cgas_sites.tsv \
+--site_reference_structure <the prepared cGAS structure the beads were built from>
+```
+
+The structure is needed because the bead map from `GENESIS_SETUP` carries no
+author numbering - `merge_cg_system.py` never sees it - so residue numbers are
+recovered at analysis time. Adding them upstream would change `GENESIS_SETUP`'s
+inputs, and under `cache 'deep'` that rehashes and re-runs every setup task,
+so enabling this on a campaign already in flight costs nothing upstream.
+
+That mapping is validated by residue COUNT only, because the bead map has no
+residue names; the output says so on every run. A structure with the right
+number of residues and the wrong sequence would map silently, so point it at
+the structure the run actually used.
+
+`extract_occupancy.py` is untouched by this feature, so no number a run has
+already produced can move.
+
 ### First real run: simulations only
 
 A full run needs `--rmsd_cutoff`, which is chosen from real poses.
@@ -569,6 +607,7 @@ Published under `--outdir`:
 | `genesis_setup/` | per (oligo, arm) topology, bead map and `_setup.log` (which records the flexible spans and the `check_flexible_itp` verdict) |
 | `genesis_cg_run/` | trajectories, GENESIS logs and `_placement.tsv` (seed, orientation, realised start gap), one of each per replicate |
 | `extract_occupancy/` | per-replicate occupancy, contacts, orientation |
+| `site_occupancy/` | per-replicate contact broken down by cGAS binding site, when `--site_reference_structure` is set (see below) |
 | `occupancy/occupancy_<arm>.tsv` | one long-format table per arm: `sequence_id, replicate, position, dwell_frac` |
 | `occupancy/contacts_all.tsv` | contacts pooled across arms, arm kept as a column (oligos only) |
 | `build_null_panel/` | per-oligo shuffle sheet and the shuffled FASTAs |
