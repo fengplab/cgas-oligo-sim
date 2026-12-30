@@ -10,8 +10,18 @@ counts the same as one engaging site A. This reports, per frame and pooled:
     residues with at least one bead in contact. The denominator is the site's
     published KEY residues, so the number means "how many of the critical
     contacts are made", not "how much surface is covered".
-  * how contact is PARTITIONED - the share of contacting protein beads that
-    fall in an annotated site versus outside every annotated site.
+  * how contact is PARTITIONED - the share of contacting protein beads in a
+    site's key residues, in an annotated structural element, and outside
+    everything.
+
+The partition is reported against the ELEMENTS as well as the key residues,
+and that distinction is the point. The key residues are a sparse marker set -
+6, 3 and 11 residues out of 348 - so a perfect native complex scores about 0.07
+against them, which says nothing. Native 6CT9 at 12 A has 83 contacting beads
+of which exactly the 6 site-A key residues are "on site", while residues
+175-183 of the spine helix are called off-site despite being the same binding
+surface. The elements are the surfaces; the key residues are the critical
+contacts within them.
 
 The two answer different questions and can disagree: a frame can make most of
 site A (high coverage) while most of its contact is elsewhere (low on-site
@@ -170,7 +180,8 @@ def main() -> None:
         return w
 
     cover = {n: [] for n in sites}
-    on_site_share, n_frames, contact_frames = [], 0, 0
+    share_key, share_elem, share_either, n_touching = [], [], [], []
+    n_frames, contact_frames = 0, 0
     off_res = collections.Counter()
     for t in trajs:
         frames = load_frames(t, len(rows))
@@ -192,10 +203,14 @@ def main() -> None:
                             if rows[i]["res_id"]}
             for n in sites:
                 cover[n].append(len(sites[n] & res_touching) / len(sites[n]))
-            in_any = {i for i in touching
-                      if rows[i]["site"]}
-            on_site_share.append(len(in_any) / len(touching))
-            for i in touching - in_any:
+            in_key = {i for i in touching if rows[i]["site"]}
+            in_elem = {i for i in touching if rows[i].get("element")}
+            in_either = in_key | in_elem
+            share_key.append(len(in_key) / len(touching))
+            share_elem.append(len(in_elem) / len(touching))
+            share_either.append(len(in_either) / len(touching))
+            n_touching.append(len(touching))
+            for i in touching - in_either:
                 if rows[i]["res_id"]:
                     off_res[int(rows[i]["res_id"])] += 1
 
@@ -215,15 +230,24 @@ def main() -> None:
               f"{v.max():>7.3f}  {sorted(sites[n])}")
 
     print("\n== Where the contact is ==")
-    if on_site_share:
-        v = np.array(on_site_share)
-        print(f"  share of contacting protein beads inside an annotated site:")
-        print(f"    mean {v.mean():.3f}, median {np.median(v):.3f}, "
-              f"min {v.min():.3f}, max {v.max():.3f}")
-        print(f"  so off-site on average: {1 - v.mean():.3f}")
+    if share_either:
+        nt = np.array(n_touching)
+        print(f"  contacting protein beads per frame: mean {nt.mean():.1f}, "
+              f"median {np.median(nt):.0f}, max {nt.max()}")
+        print(f"    {'of those':<34} {'mean':>7} {'median':>7}")
+        for label, v in (("in a site's KEY residues", np.array(share_key)),
+                         ("in a structural ELEMENT", np.array(share_elem)),
+                         ("in either", np.array(share_either))):
+            print(f"    {label:<34} {v.mean():>7.3f} {np.median(v):>7.3f}")
+        off = 1 - np.array(share_either)
+        print(f"    {'outside every annotation':<34} {off.mean():>7.3f} "
+              f"{np.median(off):>7.3f}")
+        print("  The key-residue row is a SPARSE marker set, so it reads low "
+              "even for a\n  native complex; judge on/off-surface by the "
+              "element row.")
         if off_res:
             top = off_res.most_common(12)
-            print("  most-contacted residues OUTSIDE every annotated site "
+            print("  most-contacted residues outside EVERY annotation "
                   "(residue: frames):")
             print("    " + ", ".join(f"{r}:{c}" for r, c in top))
     else:

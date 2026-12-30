@@ -1665,26 +1665,36 @@ def frac(path, site):
             return float(f[1])
     raise AssertionError(f"no row for site {site} in {path}")
 
-def onsite(path):
-    m = re.search(r"mean ([0-9.]+), median", open(path).read())
-    assert m, open(path).read()
-    return float(m.group(1))
+def share(path, label):
+    for line in open(path):
+        if label in line:
+            return float(line.split()[-2])
+    raise AssertionError(f"no {label!r} row in {path}:\n{open(path).read()}")
 
 # 4 of site A's 6 key residues contact, 1 of site B's 3, none of C's 11.
 # The report prints three decimals, so the tolerance is 1e-3, not 1e-6.
 assert abs(frac("tests/out/sites/a_occ.txt", "A") - 4 / 6) < 1e-3
 assert abs(frac("tests/out/sites/a_occ.txt", "B") - 1 / 3) < 1e-3
 assert frac("tests/out/sites/a_occ.txt", "C") == 0.0
-# Every contacting bead is in a site here, so the on-site share is 1.
-assert abs(onsite("tests/out/sites/a_occ.txt") - 1.0) < 1e-3
+# Every contacting bead is in a site here, so the key-residue share is 1. The
+# ELEMENT share is 3/5, because 176/187/195 are in the 175-198 spine helix
+# while 173 and 328 are not - that gap is why the partition is reported against
+# elements as well: the key residues are a sparse marker set and read low even
+# for a native complex (6CT9 scores 0.072 at 12 A against them).
+assert abs(share("tests/out/sites/a_occ.txt", "KEY residues") - 1.0) < 1e-3
+assert abs(share("tests/out/sites/a_occ.txt", "structural ELEMENT") - 3 / 5) < 1e-3
+assert abs(share("tests/out/sites/a_occ.txt", "outside every") - 0.0) < 1e-3
 # Variant b swaps the site-B residue for 250, which is in no site: site B drops
 # to zero and one contacting bead in five is off-site.
 assert frac("tests/out/sites/b_occ.txt", "B") == 0.0
 assert abs(frac("tests/out/sites/b_occ.txt", "A") - 4 / 6) < 1e-3
-assert abs(onsite("tests/out/sites/b_occ.txt") - 0.8) < 1e-3
+assert abs(share("tests/out/sites/b_occ.txt", "KEY residues") - 0.8) < 1e-3
+assert abs(share("tests/out/sites/b_occ.txt", "structural ELEMENT") - 3 / 5) < 1e-3
+assert abs(share("tests/out/sites/b_occ.txt", "outside every") - 0.2) < 1e-3
 occb = open("tests/out/sites/b_occ.txt").read()
 assert "250:1" in occb, f"the off-site residue is not named: {occb}"
-print("  site A 4/6, site B 1/3 -> 0, on-site share 1.000 -> 0.800, 250 named")
+print("  site A 4/6, site B 1/3 -> 0; key share 1.000 -> 0.800, "
+      "element share 0.600, 250 named")
 PYSITE
 echo "site_occupancy: per-site coverage and on/off-site partition checked"
 
