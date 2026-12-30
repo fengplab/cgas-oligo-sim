@@ -1,0 +1,27 @@
+# cGAS DNA-binding sites and structural elements, in HUMAN UniProt Q8N884
+# numbering (522 aa). 6CT9 is human cGAS, construct 157-522, so this numbering
+# is the structure's own author numbering.
+#
+# DO NOT transfer mouse residue numbers into this file by arithmetic. The
+# offset is not uniform: hcGAS K187-R196 corresponds to mcGAS N172-R181 (+15),
+# but applying +15 to the mouse site-A residue R158 gives R173 where the human
+# functional residue is reported as K173. One residue of drift silently
+# reassigns beads between sites.
+#
+# category:
+#   binding_site       the published KEY residues for site A, B or C. These are
+#                      the denominator for "fraction of this site bound".
+#   structural_element a contiguous range of the element that forms a surface.
+#
+# residues: comma-separated residue numbers and/or first-last ranges.
+name	category	residues	provenance
+A	binding_site	173,176,187,195,384,407	K173/R176 are the site-A assay mutants (K173E/R176E) in Xie et al. PNAS 2019, PMID 31142647, doi:10.1073/pnas.1905013116. K187/L195 lie on the spine helix forming part of the A-site surface, Zhou et al. Cell 2018, PMID 30007416, doi:10.1016/j.cell.2018.06.026. K384/K407 contact the duplex of 6CT9's declared biological assembly (identity operation) at 2.68 and 2.90 A; measured, not published as a site assignment.
+B	binding_site	328,350,354	S328/K350/L354 are the human-specific DNA B-site substitutions forming altered DNA contacts, Zhou et al. Cell 2018, PMID 30007416. S328 and K350 were confirmed contacting a symmetry-mate duplex in 6CT9 at 2.44 and 3.04 A; L354 does not contact at 4.0 A.
+C	binding_site	264,275,279,282,285,299,300,301,302,427,428	Site-C contacting residues Q264/K275/K279/K282/K285 of the alpha-region, K299/R300/K301/R302 of the KRKR-motif, and K427/K428 of the KKH-loop, Xie et al. PNAS 2019, PMID 31142647.
+spine_helix	structural_element	175-198	HELX_P chain A 175..198 read from 6CT9's own _struct_conf. Zhou et al. Cell 2018 describe the spine as a long alpha-helix bracing the back of the nucleotidyltransferase domain and forming part of the A-site surface, but give no range.
+zn_ribbon	structural_element	390,396,397,404	Measured from 6CT9: Zn coordinated by H390 NE2 at 2.04 A, C397 SG at 2.24, C396 SG at 2.29, C404 SG at 2.38. A Cys3His site. C396/C397 are the pair used as the human zinc mutant C396A/C397A in Xie et al. PNAS 2019, PMID 31142647.
+site_b_helix	structural_element	346-355	An alpha-helix within site B at residues 346-355, Pathare et al. Science 2020, doi:10.1126/science.abd0237. Brackets K350 and L354.
+site_c_alpha	structural_element	261-286	The site-C alpha-region, Xie et al. PNAS 2019, PMID 31142647.
+site_c_krkr	structural_element	299-302	The site-C KRKR-loop, Xie et al. PNAS 2019, PMID 31142647.
+site_c_kkh	structural_element	427-432	The site-C KKH-loop, Xie et al. PNAS 2019, PMID 31142647.
+n_terminal_domain	structural_element	1-156	The predicted-unstructured N-terminal domain preceding the catalytic domain. ABSENT from 6CT9, whose construct begins at 157, so no bead can carry it; present here so its absence is recorded rather than assumed.

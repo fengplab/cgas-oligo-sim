@@ -154,6 +154,9 @@ def main() -> None:
                          "base-pair axis is taken from it")
     ap.add_argument("--out-npz", required=True, help="one-frame coords, Angstrom")
     ap.add_argument("--out-bead-map", required=True, help="TSV for extract_occupancy")
+    ap.add_argument("--sites",
+                    help="docs/cgas_sites.tsv. With it, protein beads carry "
+                         "res_id (author/UniProt numbering), site and element.")
     ap.add_argument("--pair-lo", type=float, default=8.0,
                     help="min C1'-C1' distance for a base pair (default 8.0 A, "
                          "native_footprint.py's own window)")
@@ -224,27 +227,109 @@ def main() -> None:
                                     else partner - axis_min + 1)
             strand_of_res[cg_res_no] = label
 
+    # ---- protein beads: author numbering, then site and element ----
+    # The .gro renumbers residues 1..N continuously and discards author
+    # numbering, and a deposited model has internal gaps - 6CT9 has four, the
+    # same breaks that produce aa_2_cg.jl's "abnormal bond length" warnings. A
+    # positional mapping would therefore be off by the cumulative gap size
+    # after the first break, so CG protein residues are matched to the
+    # structure's amino acids in order and CHECKED by residue name.
+    pro_atoms = [x for x in atoms if x["bead"] in PROTEIN_BEADS]
+    res_id_of, site_of, element_of = {}, {}, {}
+    if a.sites:
+        prot = {}
+        for ch in st[0]:
+            res = [r for r in ch
+                   if gemmi.find_tabulated_residue(r.name)
+                   and gemmi.find_tabulated_residue(r.name).is_amino_acid()]
+            if res:
+                prot[ch.name] = res
+        if len(prot) != 1:
+            die(f"{a.structure}: {len(prot)} protein chain(s); this maps a "
+                "single-chain complex. Author numbering cannot be assigned "
+                "without knowing which chain each CG bead came from.")
+        pchain, pres = next(iter(prot.items()))
+        cg_res = []
+        for x in pro_atoms:
+            if not cg_res or cg_res[-1][0] != x["res_no"]:
+                cg_res.append((x["res_no"], x["res_name"]))
+        if len(cg_res) != len(pres):
+            die(f"{len(cg_res)} CG protein residues against {len(pres)} amino "
+                f"acids in chain {pchain}; the .gro and the structure are not "
+                "the same molecule")
+        bad = [(c[0], c[1], r.seqid.num, r.name)
+               for c, r in zip(cg_res, pres) if c[1] != r.name]
+        if bad:
+            die(f"{len(bad)} CG protein residue(s) disagree with the structure "
+                f"by name, first {bad[0]}; the mapping to author numbering "
+                "would be wrong")
+        for c, r in zip(cg_res, pres):
+            res_id_of[c[0]] = r.seqid.num
+
+        sites, elements = {}, {}
+        with open(a.sites) as fh:
+            for line in fh:
+                if line.startswith("#") or not line.strip():
+                    continue
+                f = line.rstrip("\n").split("\t")
+                if f[0] == "name":
+                    continue
+                nums = set()
+                for part in f[2].split(","):
+                    part = part.strip()
+                    if "-" in part:
+                        lo, hi = (int(v) for v in part.split("-"))
+                        nums.update(range(lo, hi + 1))
+                    elif part:
+                        nums.add(int(part))
+                (sites if f[1] == "binding_site" else elements)[f[0]] = nums
+        if not sites:
+            die(f"{a.sites}: no binding_site rows; nothing to attribute "
+                "contacts to")
+        for cg_no, auth in res_id_of.items():
+            site_of[cg_no] = ",".join(sorted(n for n, v in sites.items()
+                                             if auth in v))
+            element_of[cg_no] = ",".join(sorted(n for n, v in elements.items()
+                                                if auth in v))
+        hit = {n: sum(1 for auth in res_id_of.values() if auth in v)
+               for n, v in sites.items()}
+        miss = {n: sorted(v - set(res_id_of.values())) for n, v in sites.items()}
+        print(f"[cg_native_bead_map] sites from {a.sites}: " + ", ".join(
+            f"{n} {hit[n]}/{len(sites[n])}" for n in sorted(sites)))
+        for n in sorted(miss):
+            if miss[n]:
+                print(f"  NOTE: site {n} residue(s) {miss[n]} are not in the "
+                      "model (unmodelled or outside the construct), so they "
+                      "cannot be contacted and still count in the denominator")
+
     # Counted as the rows are WRITTEN. An earlier version counted unpaired
     # RESIDUES and reported them as beads, so the summary said 3 where the file
     # held 9 - three beads per nucleotide.
     written = {"protein": 0, "dna": 0, "dna_unpaired": 0}
     with open(a.out_bead_map, "w") as fh:
-        fh.write("bead_index\trole\tnt_index\tstrand\tcopy\n")
+        extra = "\tres_id\tsite\telement" if a.sites else ""
+        fh.write("bead_index\trole\tnt_index\tstrand\tcopy" + extra + "\n")
         # 0-based: extract_occupancy.py requires bead_index to be 0..N-1 with
         # no gaps, because it indexes the coordinate array directly.
         for i, x in enumerate(atoms):
             if x["bead"] in PROTEIN_BEADS:
-                fh.write(f"{i}\tprotein\t\t\t1\n")
+                tail = ""
+                if a.sites:
+                    rid = res_id_of[x["res_no"]]
+                    tail = f"\t{rid}\t{site_of[x['res_no']]}\t{element_of[x['res_no']]}"
+                fh.write(f"{i}\tprotein\t\t\t1{tail}\n")
                 written["protein"] += 1
                 continue
             nt = nt_of_res[x["res_no"]]
             if nt is None:
                 # kept so bead_index still indexes coords; excluded from the
                 # measurement because neither role selection matches this value
-                fh.write(f"{i}\tdna_unpaired\t\t{strand_of_res[x['res_no']]}\t1\n")
+                fh.write(f"{i}\tdna_unpaired\t\t{strand_of_res[x['res_no']]}\t1"
+                         + ("\t\t\t" if a.sites else "") + "\n")
                 written["dna_unpaired"] += 1
             else:
-                fh.write(f"{i}\tdna\t{nt}\t{strand_of_res[x['res_no']]}\t1\n")
+                fh.write(f"{i}\tdna\t{nt}\t{strand_of_res[x['res_no']]}\t1"
+                         + ("\t\t\t" if a.sites else "") + "\n")
                 written["dna"] += 1
 
     if sum(written.values()) != len(atoms):
