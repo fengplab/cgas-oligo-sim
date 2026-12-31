@@ -1746,5 +1746,32 @@ git diff --name-only main -- bin/extract_occupancy.py 2>/dev/null | grep -q . &&
     exit 1; }
 echo "site_occupancy: per-site coverage, partition, analysis-time annotation, gating"
 
+echo "--- retry on transient filesystem errors ---"
+# A single BeeGFS read error (libpthread.so.0: "cannot read file data:
+# Input/output error", exit 127) ended a campaign holding 1,396 finished
+# simulations, because no errorStrategy was set anywhere and Nextflow's
+# default is terminate.
+grep -q "errorStrategy" nextflow.config || {
+    echo "FAIL: no errorStrategy in nextflow.config; one transient read error"
+    echo "      will again terminate a whole campaign"
+    exit 1; }
+grep -q "task.exitStatus == 127" nextflow.config || {
+    echo "FAIL: the retry is not keyed on exit status 127, the signature of a"
+    echo "      container-image read failure"
+    exit 1; }
+# Must stay narrow. A blanket retry would mask real script failures, which
+# exit 1, and would turn a deterministic bug into three identical failures.
+grep -q "return 'terminate'" nextflow.config || {
+    echo "FAIL: non-127 failures must still terminate, not retry"
+    exit 1; }
+# The project sets no time limits anywhere, and a retry must not introduce
+# one. Checked as a directive assignment rather than as the word "time":
+# Nextflow comments start with // and an earlier version of this guard
+# matched its own explanatory comment instead of any code.
+if grep -qE "^[[:space:]]*time[[:space:]]*=" nextflow.config; then
+    echo "FAIL: a time directive is set in nextflow.config"; exit 1
+fi
+echo "retry: keyed on 127, narrow, and introduces no time directive"
+
 echo
 echo "PASS: full chain completed. Report at tests/out/report/index.html"
