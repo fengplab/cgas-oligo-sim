@@ -555,6 +555,28 @@ nextflow run main.nf -profile slurm,stub_local -stub-run \
 head -20 work/<hash>/.command.run   # expect -p, --ntasks, --cpus-per-task, --mem; no -t
 ```
 
+### Gate interpreter
+
+The gate scripts (`check_placement.py`, `check_run_health.py`,
+`calibrate_thresholds.py`) import numpy, scipy and gemmi. The head job
+provisions none of them - `module load nextflow singularity` gives neither pixi
+nor a Python environment - so the launcher runs them through
+`pixi run python3` by default, which `pixi.toml` pins all three for.
+
+If pixi is not available in your batch environment, pass a container instead:
+
+```bash
+--python-cmd "singularity exec -B $PWD -B <publish dir root> \
+  oras://docker.io/bradlem9/cgas-python:<tag> python3"
+```
+
+Bind the publish directory as well as the project directory: the gates read the
+published outputs, and Singularity binds only the current directory by default.
+
+Stage 0 proves the interpreter can import all three before the smoke is
+simulated. Without it the failure lands at stage 3, after the smoke has already
+cost its full wall time.
+
 ### Smoke run only
 
 `scripts/run_gated_campaign.sh --smoke-only` runs the smoke, evaluates all
